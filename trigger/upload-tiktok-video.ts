@@ -1,4 +1,4 @@
-import { OutOfMemoryError, task } from "@trigger.dev/sdk";
+import { OutOfMemoryError, task, wait } from "@trigger.dev/sdk";
 import axios from "axios";
 import { createReadStream } from "fs";
 import { PostClient } from "./posting/post-client";
@@ -68,23 +68,80 @@ export class TikTokVideoUploader extends PostClient {
           total_chunk_count: totalChunkCount,
         },
       };
-      this.requests.push({ publishIdRequest: { postUrl, payload } });
-      const initResponse = await axios.post(postUrl, payload, {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        this.requests.push({ publishIdRequest: { postUrl, payload } });
+        const initResponse = await axios.post(postUrl, payload, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json; charset=UTF-8",
+          },
+        });
+        this.responses.push({ publishIdResponse: initResponse.data });
+        const { publish_id, upload_url } = initResponse.data.data;
+        if (!upload_url) {
+          throw new Error("TikTok did not return an upload_url for FILE_UPLOAD source");
+        }
+        let retryUpload = false;
+        try {
+          await this.#uploadVideoFile({ filePath, uploadUrl: upload_url, mimeType, size });
+        } catch (error) {
+          // Never replay a partially uploaded video or retry an ambiguous transport error.
+          if (
+            attempt !== 0 || ![404, 500].includes(error.response?.status) ||
+            this.responses.some(response => response.videoUploadResponse)
+          ) throw error;
+          this.requests.push({ uploadRetryRequest: { publish_id, status: error.response.status } });
+          await wait.for({ seconds: 2 });
+          const action = await this.#checkUploadRetry(publish_id, accessToken, size);
+          if (action === "stop") throw error;
+          if (action === "reinitialize") continue;
+          retryUpload = action === "retry";
+        }
+        if (retryUpload) {
+          await this.#uploadVideoFile({ filePath, uploadUrl: upload_url, mimeType, size });
+        }
+        return publish_id as string;
+      }
+      throw new Error("TikTok upload retry exhausted");
+    } finally {
+      await this.unlinkQuiet(filePath);
+    }
+  }
+
+  async #checkUploadRetry(publishId: string, accessToken: string, size: number): Promise<
+    "retry" | "reinitialize" | "complete" | "stop"
+  > {
+    const url = "https://open.tiktokapis.com/v2/post/publish/status/fetch/";
+    this.requests.push({ uploadRetryStatusRequest: { url, publish_id: publishId } });
+    let response;
+    try {
+      response = await axios.post(url, { publish_id: publishId }, {
         headers: {
           Authorization: `Bearer ${accessToken}`,
           "Content-Type": "application/json; charset=UTF-8",
         },
       });
-      this.responses.push({ publishIdResponse: initResponse.data });
-      const { publish_id, upload_url } = initResponse.data.data;
-      if (!upload_url) {
-        throw new Error("TikTok did not return an upload_url for FILE_UPLOAD source");
-      }
-      await this.#uploadVideoFile({ filePath, uploadUrl: upload_url, mimeType, size });
-      return publish_id as string;
-    } finally {
-      await this.unlinkQuiet(filePath);
+    } catch (error) {
+      this.responses.push({ uploadRetryStatusResponse: {
+        status: error.response?.status,
+        data: error.response?.data,
+      } });
+      return error.response?.status === 400 &&
+        error.response?.data?.error?.code === "invalid_publish_id"
+        ? "reinitialize" : "stop";
     }
+    this.responses.push({ uploadRetryStatusResponse: response.data });
+    if (response.data?.error?.code !== "ok") return "stop";
+    const data = response.data?.data;
+    if (["PUBLISH_COMPLETE", "PUBLISH_SUCCESS", "SEND_TO_USER_INBOX", "PROCESSING"].includes(data?.status)) {
+      return "complete";
+    }
+    if (data?.status === "FAILED" && data.fail_reason === "internal") return "reinitialize";
+    if (data?.status === "PROCESSING_UPLOAD") {
+      if (data.uploaded_bytes === 0) return "retry";
+      if (typeof data.uploaded_bytes === "number" && data.uploaded_bytes >= size) return "complete";
+    }
+    return "stop";
   }
 
   async #uploadVideoFile({ filePath, uploadUrl, mimeType, size }: {
