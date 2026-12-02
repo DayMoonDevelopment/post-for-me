@@ -1,7 +1,7 @@
 import { PostClient } from "../post-client";
 import axios from "axios";
 import { tasks, wait } from "@trigger.dev/sdk";
-import type { uploadPinterestVideo } from "../../upload-pinterest-video";
+import type { uploadPinterestVideo } from "../uploads/upload-pinterest-video";
 import {
   PinterestConfiguration,
   PlatformAppCredentials,

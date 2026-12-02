@@ -41,7 +41,7 @@ export const NEW_PRICING_TIER_PRODUCT_IDS = [
 
 // Self-serve pricing tier configuration. Enterprise plans must stay out of
 // checkout and automatic upgrades.
-// Keep in sync with trigger/process-usage-limits.ts — same env vars, same
+// Keep in sync with trigger/usage/process-usage-limits.ts — same env vars, same
 // shape, same filter.
 export const PRICING_TIERS = [
   {

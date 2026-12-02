@@ -7,7 +7,7 @@ Set `ZENITH_MEDIA_PERCENTAGE` in each Trigger environment (a number from `0` to
 media processing uses the legacy Trigger tasks.** Missing, non-numeric, negative,
 or greater-than-100 values also use `0`. Set `100` to use Zenith wherever supported.
 
-`media-processing-backend.ts` hashes the post ID into a stable bucket. Selection
+`media/media-processing-backend.ts` hashes the post ID into a stable bucket. Selection
 is approximate, not a traffic quota. Raising the percentage expands the cohort;
 retries select the same backend while the percentage is unchanged. `process-post`
 resolves once and propagates `mediaProcessingBackend: "trigger" | "zenith"` on
@@ -70,9 +70,9 @@ Already queued or running shadow tasks are not cancelled by this change.
    generic normalization again. Provider uploads, Supabase-domain compatibility
    copies, publishing, and status polling remain Trigger tasks.
 
-Recipes and stored-media types live in `media-recipes.ts`; `live-media.ts`
+Recipes and stored-media types live in `media/media-recipes.ts`; `media/live-media.ts`
 contains the injectable production executor and transformation helpers.
-`media-server.ts` owns the vendored transport and response validation contracts.
+`media/media-server.ts` owns the vendored transport and response validation contracts.
 No cross-sibling or Zenith source imports are used.
 
 ## Waitpoints, failures, and secrets

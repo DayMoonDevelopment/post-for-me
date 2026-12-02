@@ -5,7 +5,7 @@ import {
   TwitterApiTokens,
 } from "twitter-api-v2";
 import { tasks, wait } from "@trigger.dev/sdk";
-import type { uploadTwitterMedia } from "../../upload-twitter-media";
+import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
 import {

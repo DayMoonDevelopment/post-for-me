@@ -9,8 +9,8 @@ import {
   SocialAccount,
 } from "../post.types";
 import { logger, tasks, wait } from "@trigger.dev/sdk";
-import type { copyMediaToSupabase } from "../../copy-media-to-supabase";
-import type { uploadFacebookThumbnail } from "../../upload-facebook-thumbnail";
+import type { copyMediaToSupabase } from "../../media/copy-media-to-supabase";
+import type { uploadFacebookThumbnail } from "../uploads/upload-facebook-thumbnail";
 import { normalizePlatform } from "../../lib/platform.utils";
 import {
   extractPlatformError,

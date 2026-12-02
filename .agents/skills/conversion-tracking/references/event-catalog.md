@@ -159,7 +159,7 @@ These are **user-lifecycle** events: they fire from in-app route actions (not th
 
 | | |
 |---|---|
-| Fires | `trigger/process-usage-limits.ts` cron schedules an automated upgrade (first schedule + escalation) |
+| Fires | `trigger/usage/process-usage-limits.ts` cron schedules an automated upgrade (first schedule + escalation) |
 | Flag | `system_triggered: true` |
 | properties | `from_post_limit`, `to_post_limit`, `previous_scheduled_post_limit`, `usage_count`, `current_limit`, `is_escalation` |
 | dedupe | `subscription_upgrade_scheduled:<subscription.id>:<toTier.productId>` |
@@ -171,7 +171,7 @@ These are **user-lifecycle** events: they fire from in-app route actions (not th
 | | |
 |---|---|
 | Fires | Any outbound notification is confirmed delivered on a channel (email status `sent` today) |
-| Source | `trigger/process-team-notification.ts` → `trackNotificationSent`, on the real delivery moment |
+| Source | `trigger/notifications/process-team-notification.ts` → `trackNotificationSent`, on the real delivery moment |
 | distinct_id | The **actual recipient**, resolved from the address sent to: the matching `users.id` if the email belongs to a user (so it merges with their browser-identified profile), else the email itself (external billing contact). **Not** the team owner. |
 | team group | `team.id` (always attached — team reporting is group-aggregated regardless of recipient) |
 | person props | `$set: { email }` — links the recipient (esp. an email-keyed, non-user contact) |

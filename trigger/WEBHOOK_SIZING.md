@@ -31,7 +31,7 @@ do not introduce CPU-heavy processing.
 
 The producers in `api/src/social-posts/social-posts.controller.ts`,
 `api/src/social-provider-connections/social-provider-connections.controller.ts`,
-`trigger/process-post.ts`, and `trigger/post-to-platform.ts` supply JSON post,
+`trigger/posting/process-post.ts`, and `trigger/posting/post-to-platform.ts` supply JSON post,
 account and result metadata: captions, configurations, media **URLs**, IDs,
 provider details and errors. The tasks do not download the referenced media,
 decode images, run FFmpeg, or perform encryption/compression. The main work is
