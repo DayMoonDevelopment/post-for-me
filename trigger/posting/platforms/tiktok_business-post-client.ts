@@ -808,6 +808,10 @@ export class TikTokBusinessPostClient extends PostClient {
               : platformData.auto_add_music === undefined
                 ? true
                 : platformData.auto_add_music,
+          is_ai_generated:
+            platformData.is_ai_generated === undefined
+              ? false
+              : platformData.is_ai_generated,
           is_branded_content:
             platformData.disclose_branded_content === undefined
               ? false

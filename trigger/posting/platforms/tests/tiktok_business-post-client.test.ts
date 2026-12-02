@@ -68,6 +68,29 @@ const publish = (
     platformConfig,
   });
 
+describe("TikTokBusinessPostClient AI-generated photo disclosure", () => {
+  for (const count of [1, 3]) {
+    test.each([undefined, false, true])(
+      `sends is_ai_generated for ${count} photos: %j`,
+      async (is_ai_generated) => {
+        const media = Array.from({ length: count }, (_, index) => ({
+          ...photo,
+          id: `photo_${index}`,
+        }));
+        const result = await publish({ is_ai_generated }, media);
+
+        expect(result.success).toBe(true);
+        expect(axiosPost).toHaveBeenCalledTimes(1);
+        const [url, payload] = axiosPost.mock.calls[0];
+        expect(url).toEndWith("/business/photo/publish/");
+        expect(payload.photo_images).toHaveLength(count);
+        expect(payload.post_info.is_ai_generated).toBe(is_ai_generated ?? false);
+        expect(payload).not.toHaveProperty("is_ai_generated");
+      },
+    );
+  }
+});
+
 describe("TikTokBusinessPostClient audio selection", () => {
   test("sends clip selection under post_info and preserves IDs, zero volumes, and millisecond offsets", async () => {
     const audio = {
