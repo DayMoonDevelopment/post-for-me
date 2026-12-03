@@ -97,9 +97,9 @@ export interface RefreshTokenResult {
 
 export interface PostMedia {
   postId?: string;
-  mediaProcessingBackend?: import("../media-processing-backend").MediaProcessingBackend;
-  stored?: import("../media-recipes").StoredMedia;
-  thumbnail_stored?: import("../media-recipes").StoredMedia;
+  mediaProcessingBackend?: import("../media/media-processing-backend").MediaProcessingBackend;
+  stored?: import("../media/media-recipes").StoredMedia;
+  thumbnail_stored?: import("../media/media-recipes").StoredMedia;
   id: string;
   url: string;
   thumbnail_url?: string | null;

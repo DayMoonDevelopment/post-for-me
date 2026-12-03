@@ -101,8 +101,8 @@ globalThis.fetch = (async (input, init) => {
 }) as typeof fetch;
 
 async function main() {
-  await import("../process-webhooks");
-  await import("../process-webhook-event");
+  await import("../webhooks/process-webhooks");
+  await import("../webhooks/process-webhook-event");
   const definition = definitions.get(
     mode === "fanout" ? "process-webhooks" : "process-webhook-event",
   )!;

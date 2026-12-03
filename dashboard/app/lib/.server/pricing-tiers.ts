@@ -4,7 +4,7 @@ import type { PlanInfo } from "./get-subscription-plan-info";
 // Resolves "the next tier" by sorted post-count rather than array index, so
 // a tier missing its env var (dropped by PRICING_TIERS's filter) can never
 // cause this to land on the wrong tier or desync from the trigger sibling's
-// copy (trigger/process-usage-limits.ts).
+// copy (trigger/usage/process-usage-limits.ts).
 export function getNextTier(
   currentProductId: string | null,
   tiers: typeof PRICING_TIERS,

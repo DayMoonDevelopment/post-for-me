@@ -13,7 +13,7 @@ import type { Database } from "~/lib/.server/database.types";
 type UsageWindow =
   Database["public"]["Tables"]["social_post_team_usage"]["Row"];
 
-// Vendored from trigger/backfill-team-usage.ts — dashboard and trigger are
+// Vendored from trigger/usage/backfill-team-usage.ts — dashboard and trigger are
 // separate siblings with no shared package, so this pattern is copied rather
 // than imported. `product.metadata.social_post_limit` is the actual source
 // of truth for `social_post_team_usage.limit` (unlike `PRICING_TIERS`, which
@@ -75,7 +75,7 @@ const getLatestUsageWindow = async (
  * Apply a mid-period Stripe tier upgrade to the team's currently open usage
  * window immediately, instead of leaving it flagged "exceeded" against the
  * old cap until the window rolls over. Also releases any pending
- * `usage_based_upgrade` schedule (see trigger/process-usage-limits.ts) for
+ * `usage_based_upgrade` schedule (see trigger/usage/process-usage-limits.ts) for
  * the customer, since the manual upgrade this webhook just applied makes
  * that scheduled bump redundant.
  *
