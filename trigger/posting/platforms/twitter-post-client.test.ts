@@ -13,15 +13,19 @@ import { expect, mock } from "bun:test";
 const scenario = process.env.SCENARIO;
 const oauth2 = process.env.OAUTH2 === "true";
 const events = [];
+const multi = ["multi", "multi-metadata-failure"].includes(scenario);
+const metadataFailure = ["metadata-failure", "multi-metadata-failure"].includes(scenario);
+const warn = mock(() => {});
+console.warn = warn;
 const metadata = (version) => mock(async (id, data) => {
   expect(version).toBe(oauth2 ? "v2" : "v1");
   events.push("alt:" + id);
   expect(data).toEqual({ alt_text: { text: "alt" } });
-  if (scenario === "metadata-failure") throw new Error("Metadata denied");
+  if (metadataFailure) throw Object.assign(new Error("Metadata denied"), { code: 403 });
 });
 const tweet = mock(async (payload) => {
   events.push("tweet");
-  expect(payload).toEqual({ text: "caption", ...(scenario === "empty" ? {} : { media: { media_ids: scenario === "multi" ? ["media-1", "media-2", "media-3"] : ["media-1"] } }) });
+  expect(payload).toEqual({ text: "caption", ...(scenario === "empty" ? {} : { media: { media_ids: multi ? ["media-1", "media-2", "media-3"] : ["media-1"] } }) });
   return { data: { id: "tweet-id" } };
 });
 mock.module("twitter-api-v2", () => ({
@@ -35,7 +39,7 @@ const child = mock(async (id, payload) => {
   const index = child.mock.calls.length;
   events.push("upload:" + index);
   expect(id).toBe("upload-twitter-media");
-  expect(payload).toEqual({ medium: { ...medium, ...(scenario === "multi" ? { url: "https://source.example/" + index } : {}) },
+  expect(payload).toEqual({ medium: { ...medium, ...(multi ? { url: "https://source.example/" + index } : {}) },
     auth: { appKey: "app", appSecret: "secret", accessToken: "token", refreshToken: "refresh", isOAuth2: oauth2 } });
   if (scenario === "throw") throw new Error("dispatch failed");
   return scenario === "failure" ? { ok: false, error: childError } : { ok: true, output: { success: true, mediaId: "media-" + index } };
@@ -47,18 +51,24 @@ console.error = () => {};
 const { TwitterPostClient } = await import("./twitter-post-client.ts");
 const client = new TwitterPostClient({ app_id: "app", app_secret: "secret" });
 const medium = { type: scenario === "video" ? "video" : "image", url: "https://source.example/image", skip_processing: true, alt_text: scenario === "no-alt" ? undefined : "alt" };
-const multi = scenario === "multi";
 const media = scenario === "empty" ? [] : multi ? [{ ...medium, url: "https://source.example/1" }, { type: "video" }, { ...medium, url: "https://source.example/2" }, { ...medium, url: "https://source.example/3" }, medium] : [medium];
 const result = await client.post({ postId: "post", account: { id: "account", access_token: "token", refresh_token: "refresh", social_provider_metadata: { connection_type: oauth2 ? "oauth2" : "oauth1" } },
   caption: "caption", media, platformConfig: {} });
-const failure = ["failure", "throw", "metadata-failure"].includes(scenario);
+const failure = ["failure", "throw"].includes(scenario);
 expect(result.success).toBe(!failure);
 expect(child).toHaveBeenCalledTimes(scenario === "empty" ? 0 : multi ? 3 : 1);
 expect(globalThis.fetch).not.toHaveBeenCalled();
+expect(warn).toHaveBeenCalledTimes(metadataFailure ? (multi ? 3 : 1) : 0);
+if (metadataFailure) {
+  expect(warn.mock.calls[0]).toEqual([
+    "Failed to set X media alt text; continuing without it",
+    { mediaId: "media-1", statusCode: 403 },
+  ]);
+}
 if (failure) {
-  expect(events).toEqual(scenario === "metadata-failure" ? ["upload:1", "alt:media-1"] : ["upload:1"]);
+  expect(events).toEqual(["upload:1"]);
   expect(tweet).not.toHaveBeenCalled();
-  expect(result.error_message).toBe("Failed to post to Twitter: " + (scenario === "failure" ? childError.message : scenario === "metadata-failure" ? "Metadata denied" : "dispatch failed"));
+  expect(result.error_message).toBe("Failed to post to Twitter: " + (scenario === "failure" ? childError.message : "dispatch failed"));
   if (scenario === "failure") expect(result.details.error.cause).toBe(childError);
 } else {
   expect(events).toEqual(scenario === "empty" ? ["delay", "tweet"] : multi
@@ -73,7 +83,7 @@ if (failure) {
 `;
 
 for (const oauth2 of [false, true]) {
-  for (const scenario of ["success", "video", "empty", "multi", "no-alt", "metadata-failure", "failure", "throw"]) {
+  for (const scenario of ["success", "video", "empty", "multi", "no-alt", "metadata-failure", "multi-metadata-failure", "failure", "throw"]) {
     test(`Twitter media child boundary: ${scenario}, OAuth2=${oauth2}`, async () => {
       const child = Bun.spawn([process.execPath, "--eval", mediaHarness], {
         cwd: __dirname,
