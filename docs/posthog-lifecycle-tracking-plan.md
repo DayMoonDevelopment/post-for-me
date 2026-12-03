@@ -104,7 +104,7 @@ Common event properties: `team_id`, `stripe_customer_id`, `subscription_id`, `pl
 8. On `customer.subscription.deleted`: emit `subscription_canceled`, set group `is_active=false`, `subscription_status="canceled"`.
 
 ### Phase 2.5 — Automated upgrade (DONE)
-- `subscription_upgrade_scheduled` emitted from `trigger/process-usage-limits.ts` at both schedule decision points (first schedule + escalation). Vendored `posthog-node` copy at `trigger/posthog.ts` (dumb-monorepo rule — no shared package). Attributes to `teams.created_by` + `team` group, `system_triggered: true`, dedupe keyed on `subscription.id` + target tier. Requires `POST_HOG_API_KEY`/`HOST` in the trigger.dev env (same project).
+- `subscription_upgrade_scheduled` emitted from `trigger/usage/process-usage-limits.ts` at both schedule decision points (first schedule + escalation). Vendored `posthog-node` copy at `trigger/lib/posthog.ts` (dumb-monorepo rule — no shared package). Attributes to `teams.created_by` + `team` group, `system_triggered: true`, dedupe keyed on `subscription.id` + target tier. Requires `POST_HOG_API_KEY`/`HOST` in the trigger.dev env (same project).
 
 ### Phase 3 — Backend-sourced (future, noted only)
 - Refunds (`charge.refunded`) from the **API mirror** with `$insert_id = event.id`.

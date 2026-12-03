@@ -1,5 +1,5 @@
 import { wait } from "@trigger.dev/sdk";
-import { triggerImageTransform } from "../../trigger-image-transform";
+import { triggerImageTransform } from "../../media/trigger-image-transform";
 import { PostClient } from "../post-client";
 import axios from "axios";
 import { shouldSkipProcessing } from "../image-processing-utils";
@@ -808,6 +808,10 @@ export class TikTokBusinessPostClient extends PostClient {
               : platformData.auto_add_music === undefined
                 ? true
                 : platformData.auto_add_music,
+          is_ai_generated:
+            platformData.is_ai_generated === undefined
+              ? false
+              : platformData.is_ai_generated,
           is_branded_content:
             platformData.disclose_branded_content === undefined
               ? false
