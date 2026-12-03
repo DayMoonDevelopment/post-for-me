@@ -1,7 +1,7 @@
 import { tasks, wait } from "@trigger.dev/sdk";
-import type { uploadTikTokVideo } from "../../upload-tiktok-video";
-import type { copyMediaToSupabase } from "../../copy-media-to-supabase";
-import { triggerImageTransform } from "../../trigger-image-transform";
+import type { uploadTikTokVideo } from "../uploads/upload-tiktok-video";
+import type { copyMediaToSupabase } from "../../media/copy-media-to-supabase";
+import { triggerImageTransform } from "../../media/trigger-image-transform";
 import { PostClient } from "../post-client";
 import axios from "axios";
 import { shouldSkipProcessing } from "../image-processing-utils";
