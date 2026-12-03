@@ -1,5 +1,126 @@
 import { expect, test } from "bun:test";
 
+const retryHarness = String.raw`
+import { expect, mock } from "bun:test";
+import { stat, truncate } from "fs/promises";
+import axios from "axios";
+const { OutOfMemoryError } = await import("@trigger.dev/sdk");
+const scenario = process.env.SCENARIO;
+const httpStatus = Number(process.env.HTTP_STATUS);
+const events = [];
+mock.module("@trigger.dev/sdk", () => ({
+  OutOfMemoryError, task: definition => definition,
+  wait: { for: async duration => { expect(duration).toEqual({ seconds: 2 }); events.push("delay"); } },
+}));
+globalThis.fetch = async () => new Response("data", { headers: { "content-type": "video/mp4" } });
+const { uploadTikTokVideo, TikTokVideoUploader } = await import("../upload-tiktok-video.ts");
+const download = TikTokVideoUploader.prototype.downloadToTempFile;
+let filePath;
+const size = scenario === "later-chunk" ? 65 * 1024 * 1024 : 4;
+TikTokVideoUploader.prototype.downloadToTempFile = async function(...args) {
+  const result = await download.apply(this, args);
+  filePath = result.filePath;
+  await truncate(filePath, size);
+  return { ...result, size };
+};
+const uploadError = Object.assign(new Error("upload failed"), {
+  response: { status: httpStatus, data: null, headers: {} },
+  request: { method: "PUT", path: "/upload" },
+});
+let inits = 0;
+let puts = 0;
+let checks = 0;
+axios.post = mock(async (url, body, config) => {
+  expect(config.headers.Authorization).toBe("Bearer token");
+  if (!url.includes("/status/")) {
+    events.push("init");
+    inits++;
+    return { data: { error: { code: "ok" }, data: { publish_id: "publish-" + inits, upload_url: "https://upload.example/" + inits } } };
+  }
+  checks++;
+  events.push("status");
+  expect(body).toEqual({ publish_id: "publish-1" });
+  if (["missing", "missing-retry-fails"].includes(scenario)) throw Object.assign(new Error("missing"), {
+    response: { status: 400, data: { error: { code: "invalid_publish_id" } } },
+  });
+  if (scenario === "check-failure") throw new Error("network error");
+  const data = {
+    status: "PROCESSING_UPLOAD", uploaded_bytes: 0,
+    ...(scenario === "internal" ? { status: "FAILED", fail_reason: "internal" } : {}),
+    ...(scenario === "published" ? { status: "PUBLISH_COMPLETE" } : {}),
+    ...(scenario === "inbox" ? { status: "SEND_TO_USER_INBOX" } : {}),
+    ...(scenario === "processing" ? { status: "PROCESSING" } : {}),
+    ...(scenario === "all-bytes" ? { uploaded_bytes: size } : {}),
+    ...(scenario === "partial" ? { uploaded_bytes: 2 } : {}),
+    ...(scenario === "unknown" ? { status: "UNKNOWN" } : {}),
+    ...(scenario === "failed" ? { status: "FAILED", fail_reason: "spam_risk" } : {}),
+  };
+  if (scenario === "no-bytes") delete data.uploaded_bytes;
+  return { data: { data, error: { code: scenario === "api-error" ? "internal_error" : "ok" } } };
+});
+axios.put = mock(async (url, stream) => {
+  events.push("upload");
+  puts++;
+  // Consume the stream, as Axios would, so cleanup also covers a fully transmitted failure.
+  for await (const chunk of stream) {}
+  if (scenario === "later-chunk" && puts === 1) return { status: 206 };
+  if (puts === 1 || scenario.endsWith("retry-fails") || scenario === "later-chunk") throw uploadError;
+  expect(url).toBe("https://upload.example/" + (["missing", "internal"].includes(scenario) ? 2 : 1));
+  return { status: 201 };
+});
+const result = await uploadTikTokVideo.run({
+  url: "https://source.example/video", accessToken: "token",
+  postUrl: "https://open.tiktokapis.com/v2/post/publish/" + (process.env.DRAFT === "true" ? "inbox/" : "") + "video/init/",
+  initBody: { post_info: { title: "caption" } },
+});
+expect(await stat(filePath).catch(() => null)).toBeNull();
+const eligible = [404, 500].includes(httpStatus) && scenario !== "later-chunk";
+const reinitialize = eligible && ["missing", "missing-retry-fails", "internal"].includes(scenario);
+const complete = eligible && ["published", "inbox", "processing", "all-bytes"].includes(scenario);
+const retry = eligible && ["empty", "retry-fails"].includes(scenario);
+expect(inits).toBe(reinitialize ? 2 : 1);
+expect(checks).toBe(eligible ? 1 : 0);
+expect(puts).toBe(reinitialize || retry || scenario === "later-chunk" ? 2 : 1);
+expect(result.success).toBe((reinitialize || complete || retry) && !scenario.endsWith("retry-fails"));
+if (result.success) expect(result.publishId).toBe(reinitialize ? "publish-2" : "publish-1");
+else expect(result.error.message).toBe("upload failed");
+if (eligible) expect(events.slice(0, 5)).toEqual(["init", "upload", "delay", "status", ...(reinitialize ? ["init"] : retry ? ["upload"] : [])]);
+expect(result.requests.filter(entry => entry.uploadRetryStatusRequest)).toHaveLength(checks);
+expect(result.responses.filter(entry => entry.uploadRetryStatusResponse)).toHaveLength(checks);
+`;
+
+for (const httpStatus of [404, 500]) {
+  for (const scenario of ["empty", "missing", "missing-retry-fails", "internal", "published", "inbox", "processing", "all-bytes", "partial", "no-bytes", "unknown", "failed", "api-error", "check-failure", "retry-fails", "later-chunk"]) {
+    for (const draft of [false, true]) {
+      test(`TikTok guarded upload retry: ${httpStatus}, ${scenario}, draft=${draft}`, async () => {
+        const child = Bun.spawn([process.execPath, "--eval", retryHarness], {
+          cwd: __dirname,
+          env: { ...process.env, SCENARIO: scenario, HTTP_STATUS: String(httpStatus), DRAFT: String(draft) },
+          stdout: "pipe", stderr: "pipe",
+        });
+        const [stdout, stderr, exitCode] = await Promise.all([
+          new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+        ]);
+        expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+      });
+    }
+  }
+}
+
+for (const httpStatus of [400, 403, 429, 502]) {
+  test(`TikTok does not retry upload HTTP ${httpStatus}`, async () => {
+    const child = Bun.spawn([process.execPath, "--eval", retryHarness], {
+      cwd: __dirname,
+      env: { ...process.env, SCENARIO: "empty", HTTP_STATUS: String(httpStatus) },
+      stdout: "pipe", stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+    ]);
+    expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+  });
+}
+
 const harness = String.raw`
 import { expect, mock } from "bun:test";
 import { stat, truncate } from "fs/promises";

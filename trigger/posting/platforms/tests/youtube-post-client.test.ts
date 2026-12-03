@@ -14,6 +14,7 @@ const scenario = process.env.THUMBNAIL_SCENARIO;
 const events = [];
 let inChild = false;
 let polls = 0;
+let refreshes = 0;
 const artifactUrl = "https://media.example.com/thumbnail.jpg";
 const stored = { fileId: "file", versionId: "version", path: "p", url: "https://media.example.com/video.mp4", contentType: "video/mp4", size: 1, media: {} };
 const thumbnailSet = mock(async (request) => {
@@ -30,6 +31,8 @@ mock.module("googleapis", () => ({ google: {
     }
     setCredentials(credentials) { this.credentials = credentials; }
     async refreshAccessToken() {
+      refreshes++;
+      if (scenario === "poll-refresh-failed" && refreshes > 1) throw new Error("refresh failed");
       this.credentials = { access_token: "current-token", refresh_token: "current-refresh", expiry_date: 123456789 };
       return { credentials: this.credentials };
     }
@@ -39,7 +42,14 @@ mock.module("googleapis", () => ({ google: {
     expect(inChild).toBe(false);
     events.push("poll");
     polls++;
-    return { data: { items: [{ processingDetails: { processingStatus: scenario === "processing-failed" ? "failed" : scenario === "processing-timeout" || scenario === "processing-pending" && polls === 1 ? "processing" : "succeeded", processingFailureReason: "transcodeFailed" } }] } };
+    if (scenario.startsWith("poll-") && polls === 1) {
+      return { data: { items: [{ processingDetails: { processingStatus: "processing" } }] } };
+    }
+    if (scenario.startsWith("poll-") && (polls === 2 || scenario === "poll-401-persistent" || scenario === "poll-refresh-failed" || scenario === "poll-network" || scenario === "poll-500")) {
+      const status = scenario === "poll-network" ? undefined : scenario === "poll-500" ? 500 : 401;
+      throw Object.assign(new Error(status ? "status request failed" : "network error"), { response: { status } });
+    }
+    return { data: { items: [{ processingDetails: { processingStatus: scenario === "processing-terminated" ? "terminated" : scenario === "processing-failed" ? "failed" : scenario === "processing-timeout" || scenario === "processing-pending" && polls === 1 ? "processing" : "succeeded", processingFailureReason: "transcodeFailed" } }] } };
   } } }),
 } }));
 const triggerAndWait = mock(async (id, payload) => {
@@ -142,14 +152,35 @@ if (["video-error", "video-framework"].includes(scenario)) {
   }
   process.exit(0);
 }
-expect(result.success).toBe(scenario !== "processing-failed");
-if (scenario === "processing-failed") expect(result.error_message).toContain("transcodeFailed");
+expect(result.success).toBe(!["processing-failed", "processing-terminated"].includes(scenario));
+if (["processing-failed", "processing-terminated"].includes(scenario)) {
+  expect(result.error_message).toContain("transcodeFailed");
+  expect(result.provider_post_id).toBeTruthy();
+  expect(result.provider_post_url).toBe("https://www.youtube.com/watch?v=" + result.provider_post_id);
+}
 if (scenario === "processing-timeout") {
   expect(polls).toBe(20);
   expect(result.details.message).toBe("Video is still processing, check YouTube for the status");
 }
 if (scenario === "configured") expect(result.details.warning).toContain("truncated to 5000 bytes");
 expect(result.details.requests.some((r) => r.postRequest?.upload.chunkSizeBytes === 8 * 1024 * 1024)).toBe(true);
+if (scenario.startsWith("poll-")) {
+  expect(result.success).toBe(true);
+  expect(result.provider_post_id).toBeTruthy();
+  expect(result.provider_post_url).toBe("https://www.youtube.com/watch?v=" + result.provider_post_id);
+  expect(events.filter(event => event === "video-child")).toHaveLength(1);
+  const recovered = scenario === "poll-401-recovered";
+  expect(polls).toBe(recovered || scenario === "poll-401-persistent" ? 3 : 2);
+  expect(refreshes).toBe(["poll-network", "poll-500"].includes(scenario) ? 1 : 2);
+  if (recovered) {
+    expect(result.details.warning).toBeNull();
+    expect(result.details.responses.some(entry => entry.processingStatusPollError)).toBe(false);
+  } else {
+    expect(result.details.warning).toContain("processing status could not be verified");
+    expect(result.details.responses.some(entry => entry.processingStatusPollError)).toBe(true);
+  }
+  process.exit(0);
+}
 const noThumbnail = ["none", "paid-true", "paid-false", "zenith-negative"].includes(scenario);
 expect(triggerAndWait).toHaveBeenCalledTimes(noThumbnail ? 1 : ["explicit", "child-error", "throw", "zenith-failed", "zenith-throw"].includes(scenario) ? 2 : 3);
 expect(events.shift()).toBe("video-child");
@@ -173,7 +204,7 @@ if (["success", "upload-error", "zenith"].includes(scenario)) {
 if (scenario === "upload-error") expect(result.details.responses.some((entry) => entry.thumbnailError?.error === "thumbnail upload failed")).toBe(true);
 `;
 
-for (const scenario of ["success", "explicit", "none", "child-error", "throw", "download-error", "upload-error", "upload-child-error", "upload-throw", "paid-true", "paid-false", "zenith", "zenith-failed", "zenith-throw", "zenith-negative", "zenith-unstored", "video-error", "video-framework", "configured", "processing-failed", "processing-pending", "processing-timeout"]) {
+for (const scenario of ["success", "explicit", "none", "child-error", "throw", "download-error", "upload-error", "upload-child-error", "upload-throw", "paid-true", "paid-false", "zenith", "zenith-failed", "zenith-throw", "zenith-negative", "zenith-unstored", "video-error", "video-framework", "configured", "processing-failed", "processing-terminated", "processing-pending", "processing-timeout", "poll-401-recovered", "poll-401-persistent", "poll-refresh-failed", "poll-network", "poll-500"]) {
   test(`YouTube thumbnail child boundary: ${scenario}`, async () => {
     const child = Bun.spawn([process.execPath, "--eval", thumbnailHarness], {
       cwd: __dirname,
