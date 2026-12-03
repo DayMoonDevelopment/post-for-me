@@ -13,7 +13,7 @@ mock.module("@trigger.dev/sdk", () => ({
   wait: { for: async duration => { expect(duration).toEqual({ seconds: 2 }); events.push("delay"); } },
 }));
 globalThis.fetch = async () => new Response("data", { headers: { "content-type": "video/mp4" } });
-const { uploadTikTokVideo, TikTokVideoUploader } = await import("./upload-tiktok-video.ts");
+const { uploadTikTokVideo, TikTokVideoUploader } = await import("../upload-tiktok-video.ts");
 const download = TikTokVideoUploader.prototype.downloadToTempFile;
 let filePath;
 const size = scenario === "later-chunk" ? 65 * 1024 * 1024 : 4;
