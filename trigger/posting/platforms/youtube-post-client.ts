@@ -1,11 +1,11 @@
 import { PostClient } from "../post-client";
 import { google, youtube_v3 } from "googleapis";
 import { logger, tasks, wait } from "@trigger.dev/sdk";
-import { sanitizeMediaServerLog } from "../../media-server";
-import type { extractLiveVideoFrameTask } from "../../extract-live-video-frame";
-import type { generateYoutubeTimestampThumbnail } from "../../video-child-tasks";
-import type { uploadYoutubeThumbnail } from "../../upload-youtube-thumbnail";
-import type { uploadYoutubeVideo } from "../../upload-youtube-video";
+import { sanitizeMediaServerLog } from "../../media/media-server";
+import type { extractLiveVideoFrameTask } from "../../media/extract-live-video-frame";
+import type { generateYoutubeTimestampThumbnail } from "../../media/video-child-tasks";
+import type { uploadYoutubeThumbnail } from "../uploads/upload-youtube-thumbnail";
+import type { uploadYoutubeVideo } from "../uploads/upload-youtube-video";
 import {
   PlatformAppCredentials,
   PostMedia,

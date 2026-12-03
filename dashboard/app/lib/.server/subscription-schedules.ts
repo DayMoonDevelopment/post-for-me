@@ -3,7 +3,7 @@ import type Stripe from "stripe";
 import { stripe } from "./stripe";
 
 export const SCHEDULE_METADATA_KEY = "schedule_type";
-// Keep in sync with trigger/process-usage-limits.ts — same key/values, so
+// Keep in sync with trigger/usage/process-usage-limits.ts — same key/values, so
 // schedules created by either sibling stay mutually recognizable even
 // though there's no shared package between them.
 export const SCHEDULE_TYPE = {
