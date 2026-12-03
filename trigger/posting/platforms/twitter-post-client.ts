@@ -267,6 +267,24 @@ export class TwitterPostClient extends PostClient {
     account: SocialAccount;
   }): Promise<string[]> {
     const mediaIds: string[] = [];
+    // OAuth2 user tokens require the v2 media metadata endpoint.
+    const metadataClient = isOAuth2 ? twitterClient.v2 : twitterClient.v1;
+    const setAltText = async (mediaId: string, altText?: string | null) => {
+      if (!altText) return;
+
+      try {
+        await metadataClient.createMediaMetadata(mediaId, {
+          alt_text: { text: altText },
+        });
+      } catch (error) {
+        // Metadata is best-effort; don't prevent publishing uploaded media.
+        console.warn("Failed to set X media alt text; continuing without it", {
+          mediaId,
+          statusCode: error instanceof Error && "code" in error
+            && typeof error.code === "number" ? error.code : undefined,
+        });
+      }
+    };
     if (media.length == 1) {
       const medium = media[0];
       this.requests.push({ uploadRequest: { file: medium } });
@@ -275,11 +293,7 @@ export class TwitterPostClient extends PostClient {
       this.responses.push({ uploadResponse: { mediaId } });
       mediaIds.push(mediaId);
 
-      if (medium.alt_text) {
-        await twitterClient.v1.createMediaMetadata(mediaId, {
-          alt_text: { text: medium.alt_text },
-        });
-      }
+      await setAltText(mediaId, medium.alt_text);
 
       // Add a small delay after successful upload
       await wait.for({ seconds: 1 });
@@ -293,11 +307,7 @@ export class TwitterPostClient extends PostClient {
         this.responses.push({ uploadResponse: { mediaId } });
         mediaIds.push(mediaId);
 
-        if (medium.alt_text) {
-          await twitterClient.v1.createMediaMetadata(mediaId, {
-            alt_text: { text: medium.alt_text },
-          });
-        }
+        await setAltText(mediaId, medium.alt_text);
       }
       // Add a small delay after uploads
       await wait.for({ seconds: 1 });
