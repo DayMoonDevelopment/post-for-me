@@ -267,6 +267,8 @@ export class TwitterPostClient extends PostClient {
     account: SocialAccount;
   }): Promise<string[]> {
     const mediaIds: string[] = [];
+    // OAuth2 user tokens require the v2 media metadata endpoint.
+    const metadataClient = isOAuth2 ? twitterClient.v2 : twitterClient.v1;
     if (media.length == 1) {
       const medium = media[0];
       this.requests.push({ uploadRequest: { file: medium } });
@@ -276,7 +278,7 @@ export class TwitterPostClient extends PostClient {
       mediaIds.push(mediaId);
 
       if (medium.alt_text) {
-        await twitterClient.v1.createMediaMetadata(mediaId, {
+        await metadataClient.createMediaMetadata(mediaId, {
           alt_text: { text: medium.alt_text },
         });
       }
@@ -294,7 +296,7 @@ export class TwitterPostClient extends PostClient {
         mediaIds.push(mediaId);
 
         if (medium.alt_text) {
-          await twitterClient.v1.createMediaMetadata(mediaId, {
+          await metadataClient.createMediaMetadata(mediaId, {
             alt_text: { text: medium.alt_text },
           });
         }

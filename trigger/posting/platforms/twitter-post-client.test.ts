@@ -13,7 +13,12 @@ import { expect, mock } from "bun:test";
 const scenario = process.env.SCENARIO;
 const oauth2 = process.env.OAUTH2 === "true";
 const events = [];
-const metadata = mock(async (id, data) => { events.push("alt:" + id); expect(data).toEqual({ alt_text: { text: "alt" } }); });
+const metadata = (version) => mock(async (id, data) => {
+  expect(version).toBe(oauth2 ? "v2" : "v1");
+  events.push("alt:" + id);
+  expect(data).toEqual({ alt_text: { text: "alt" } });
+  if (scenario === "metadata-failure") throw new Error("Metadata denied");
+});
 const tweet = mock(async (payload) => {
   events.push("tweet");
   expect(payload).toEqual({ text: "caption", ...(scenario === "empty" ? {} : { media: { media_ids: scenario === "multi" ? ["media-1", "media-2", "media-3"] : ["media-1"] } }) });
@@ -21,8 +26,8 @@ const tweet = mock(async (payload) => {
 });
 mock.module("twitter-api-v2", () => ({
   TwitterApi: class {
-    v1 = { createMediaMetadata: metadata };
-    v2 = { tweet };
+    v1 = { createMediaMetadata: metadata("v1") };
+    v2 = { tweet, createMediaMetadata: metadata("v2") };
   },
 }));
 const childError = { message: "Twitter upload denied" };
@@ -41,23 +46,24 @@ globalThis.fetch = mock(() => { throw new Error("Parent must not download media"
 console.error = () => {};
 const { TwitterPostClient } = await import("./twitter-post-client.ts");
 const client = new TwitterPostClient({ app_id: "app", app_secret: "secret" });
-const medium = { type: scenario === "video" ? "video" : "image", url: "https://source.example/image", skip_processing: true, alt_text: "alt" };
+const medium = { type: scenario === "video" ? "video" : "image", url: "https://source.example/image", skip_processing: true, alt_text: scenario === "no-alt" ? undefined : "alt" };
 const multi = scenario === "multi";
 const media = scenario === "empty" ? [] : multi ? [{ ...medium, url: "https://source.example/1" }, { type: "video" }, { ...medium, url: "https://source.example/2" }, { ...medium, url: "https://source.example/3" }, medium] : [medium];
 const result = await client.post({ postId: "post", account: { id: "account", access_token: "token", refresh_token: "refresh", social_provider_metadata: { connection_type: oauth2 ? "oauth2" : "oauth1" } },
   caption: "caption", media, platformConfig: {} });
-const failure = ["failure", "throw"].includes(scenario);
+const failure = ["failure", "throw", "metadata-failure"].includes(scenario);
 expect(result.success).toBe(!failure);
 expect(child).toHaveBeenCalledTimes(scenario === "empty" ? 0 : multi ? 3 : 1);
 expect(globalThis.fetch).not.toHaveBeenCalled();
 if (failure) {
-  expect(events).toEqual(["upload:1"]);
-  expect(result.error_message).toBe("Failed to post to Twitter: " + (scenario === "failure" ? childError.message : "dispatch failed"));
+  expect(events).toEqual(scenario === "metadata-failure" ? ["upload:1", "alt:media-1"] : ["upload:1"]);
+  expect(tweet).not.toHaveBeenCalled();
+  expect(result.error_message).toBe("Failed to post to Twitter: " + (scenario === "failure" ? childError.message : scenario === "metadata-failure" ? "Metadata denied" : "dispatch failed"));
   if (scenario === "failure") expect(result.details.error.cause).toBe(childError);
 } else {
   expect(events).toEqual(scenario === "empty" ? ["delay", "tweet"] : multi
     ? ["upload:1", "alt:media-1", "upload:2", "alt:media-2", "upload:3", "alt:media-3", "delay", "tweet"]
-    : ["upload:1", "alt:media-1", "delay", "tweet"]);
+    : scenario === "no-alt" ? ["upload:1", "delay", "tweet"] : ["upload:1", "alt:media-1", "delay", "tweet"]);
   expect(result.provider_post_id).toBe("tweet-id");
   const requests = result.details.requests.filter(entry => entry.uploadRequest);
   const responses = result.details.responses.filter(entry => entry.uploadResponse);
@@ -67,7 +73,7 @@ if (failure) {
 `;
 
 for (const oauth2 of [false, true]) {
-  for (const scenario of ["success", "video", "empty", "multi", "failure", "throw"]) {
+  for (const scenario of ["success", "video", "empty", "multi", "no-alt", "metadata-failure", "failure", "throw"]) {
     test(`Twitter media child boundary: ${scenario}, OAuth2=${oauth2}`, async () => {
       const child = Bun.spawn([process.execPath, "--eval", mediaHarness], {
         cwd: __dirname,
