@@ -137,6 +137,9 @@ export class YouTubePostClient extends PostClient {
     let warning: string | null = null;
     try {
       const medium = media[0];
+      if (platformConfig?.notify_subscribers != null && typeof platformConfig.notify_subscribers !== "boolean") {
+        throw new Error("YouTube notify_subscribers must be a boolean");
+      }
       if (medium.type !== "video") {
         throw new Error("Only videos are supported for YouTube posts");
       }
@@ -155,6 +158,7 @@ export class YouTubePostClient extends PostClient {
       if (platformConfig?.has_paid_product_placement !== undefined) parts.add("paidProductPlacementDetails");
       const videoRequest = {
         part: [...parts],
+        notifySubscribers: platformConfig?.notify_subscribers ?? true,
         requestBody: {
           snippet: {
             title: this.#sanitizeYouTubeCaption(platformConfig?.title || caption),

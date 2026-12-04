@@ -27,7 +27,20 @@ expect(child.machine).toBe("medium-1x");
 expect(child.retry).toEqual({ maxAttempts: 2, outOfMemory: { machine: "large-1x" } });
 const medium = { id: "youtube-test-" + scenario + "-" + process.pid, type: "video", url: "https://source.example/video" };
 const videoRequest = { part: ["snippet", "status"], requestBody: { snippet: { title: "title", description: "description" }, status: { privacyStatus: "private" } } };
+if (scenario === "notify-false") videoRequest.notifySubscribers = false;
+if (scenario === "notify-true") videoRequest.notifySubscribers = true;
+if (scenario === "notify-null") videoRequest.notifySubscribers = null;
 const payload = { medium, videoRequest, oauth: { clientId: "id", clientSecret: "secret", redirectUri: "redirect", credentials } };
+if (["notify-invalid", "notify-zero"].includes(scenario)) {
+  videoRequest.notifySubscribers = scenario === "notify-zero" ? 0 : "false";
+  globalThis.fetch = mock(() => { throw new Error("Invalid input must not reach the network"); });
+  const result = await child.run(transport(payload));
+  expect(result.success).toBe(false);
+  expect(result.error.message).toBe("YouTube notifySubscribers must be a boolean");
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+  expect(result.requests).toEqual([]);
+  process.exit(0);
+}
 const chunkSize = 8 * 1024 * 1024;
 const big = ["chunks", "resume", "missing-range", "premature"].includes(scenario);
 const size = big ? chunkSize + 5 : 5;
@@ -76,7 +89,7 @@ globalThis.fetch = mock(async (url, init) => {
   expect(init.headers.Authorization).toBe("Bearer current-token");
   if (url.startsWith("https://www.googleapis.com/upload/")) {
     sessionCalls++;
-    expect(url).toEndWith("uploadType=resumable&part=snippet%2Cstatus");
+    expect(url).toEndWith("uploadType=resumable&part=snippet%2Cstatus&notifySubscribers=" + (scenario !== "notify-false"));
     expect(init.method).toBe("POST");
     expect(init.headers["X-Upload-Content-Length"]).toBe(String(size));
     expect(init.headers["X-Upload-Content-Type"]).toBe(scenario.startsWith("range-") ? "video/mp4" : "video/custom");
@@ -169,7 +182,7 @@ for (const file of tempPaths) {
 `;
 
 for (const scenario of [
-  "success", "chunks", "resume", "missing-range", "range-valid", "range-ignored",
+  "success", "notify-false", "notify-true", "notify-null", "notify-invalid", "notify-zero", "chunks", "resume", "missing-range", "range-valid", "range-ignored",
   "range-malformed", "range-unknown", "range-http", "range-not-found", "download-retry", "size-mismatch",
   "download-network", "download-http", "init-retry", "init-error", "auth-error",
   "missing-token", "http-retry", "upload-error", "premature", "short-read",
