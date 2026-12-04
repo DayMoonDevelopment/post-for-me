@@ -1,8 +1,8 @@
 import { PostClient } from "../post-client";
 import { BlobRef, AtpAgent, RichText, AppBskyVideoDefs, jsonToLex } from "@atproto/api";
-import type { uploadBlueskyImage, uploadBlueskyLinkPreview } from "../../upload-bluesky-media";
-import { triggerImageTransform } from "../../trigger-image-transform";
-import type { uploadBlueskyVideo } from "../../upload-bluesky-video";
+import type { uploadBlueskyImage, uploadBlueskyLinkPreview } from "../uploads/upload-bluesky-media";
+import { triggerImageTransform } from "../../media/trigger-image-transform";
+import type { uploadBlueskyVideo } from "../uploads/upload-bluesky-video";
 import { shouldSkipProcessing } from "../image-processing-utils";
 import {
   PlatformAppCredentials,

@@ -1,11 +1,11 @@
 import { PostClient } from "../post-client";
 import { google, youtube_v3 } from "googleapis";
 import { logger, tasks, wait } from "@trigger.dev/sdk";
-import { sanitizeMediaServerLog } from "../../media-server";
-import type { extractLiveVideoFrameTask } from "../../extract-live-video-frame";
-import type { generateYoutubeTimestampThumbnail } from "../../video-child-tasks";
-import type { uploadYoutubeThumbnail } from "../../upload-youtube-thumbnail";
-import type { uploadYoutubeVideo } from "../../upload-youtube-video";
+import { sanitizeMediaServerLog } from "../../media/media-server";
+import type { extractLiveVideoFrameTask } from "../../media/extract-live-video-frame";
+import type { generateYoutubeTimestampThumbnail } from "../../media/video-child-tasks";
+import type { uploadYoutubeThumbnail } from "../uploads/upload-youtube-thumbnail";
+import type { uploadYoutubeVideo } from "../uploads/upload-youtube-video";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -215,6 +215,9 @@ export class YouTubePostClient extends PostClient {
         }
       }
       const processingResult = await this.#pollProcessingDetails(youtube, videoId);
+      if (processingResult.warning) {
+        warning = [warning, processingResult.warning].filter(Boolean).join("; ");
+      }
       if (!processingResult.success) {
         return {
           success: false,
@@ -253,11 +256,35 @@ export class YouTubePostClient extends PostClient {
     }
   }
 
-  async #pollProcessingDetails(youtube: youtube_v3.Youtube, videoId: string): Promise<{ success: boolean; message?: string }> {
+  async #pollProcessingDetails(youtube: youtube_v3.Youtube, videoId: string): Promise<{ success: boolean; message?: string; warning?: string }> {
+    let refreshedAfterUnauthorized = false;
     for (let attempt = 1; attempt <= YouTubePostClient.MAX_PROCESSING_POLL_ATTEMPTS; attempt += 1) {
       this.requests.push({ processingStatusPollRequest: { videoId, attempt } });
       console.log(`Polling YouTube processing status for video ${videoId} (attempt ${attempt}/${YouTubePostClient.MAX_PROCESSING_POLL_ATTEMPTS})`);
-      const response = await youtube.videos.list({ part: ["processingDetails", "status"], id: [videoId] });
+      const getStatus = () => youtube.videos.list({ part: ["processingDetails", "status"], id: [videoId] });
+      let response;
+      try {
+        try {
+          response = await getStatus();
+        } catch (error: any) {
+          const status = error?.response?.status ?? error?.code;
+          if (Number(status) !== 401 || refreshedAfterUnauthorized) throw error;
+          refreshedAfterUnauthorized = true;
+          this.requests.push({ processingStatusRefreshRequest: { videoId, attempt } });
+          await this.#oauth2Client.refreshAccessToken();
+          this.responses.push({ processingStatusRefreshResponse: { videoId, attempt, success: true } });
+          this.requests.push({ processingStatusPollRetryRequest: { videoId, attempt } });
+          response = await getStatus();
+        }
+      } catch (error: any) {
+        // Upload has already completed. A failed status check is not evidence
+        // that the video failed, and must not encourage a duplicate upload.
+        const status = error?.response?.status ?? error?.code;
+        this.responses.push({ processingStatusPollError: { videoId, attempt, status, message: error?.message } });
+        logger.warn("Unable to verify YouTube video processing status", { videoId, attempt, status });
+        const warning = "Video uploaded, but processing status could not be verified. Check YouTube for the status";
+        return { success: true, message: warning, warning };
+      }
       const video = response.data.items?.[0];
       const processingDetails = video?.processingDetails;
       const processingStatus = processingDetails?.processingStatus;

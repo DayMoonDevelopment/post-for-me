@@ -1,5 +1,5 @@
 import { tasks } from "@trigger.dev/sdk";
-import type { uploadLinkedInMedia } from "../../upload-linkedin-media";
+import type { uploadLinkedInMedia } from "../uploads/upload-linkedin-media";
 import { PostClient } from "../post-client";
 import {
   LinkedinConfiguration,

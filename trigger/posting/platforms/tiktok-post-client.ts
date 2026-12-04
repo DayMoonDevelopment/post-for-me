@@ -1,7 +1,7 @@
-import { tasks, wait } from "@trigger.dev/sdk";
-import type { uploadTikTokVideo } from "../../upload-tiktok-video";
-import type { copyMediaToSupabase } from "../../copy-media-to-supabase";
-import { triggerImageTransform } from "../../trigger-image-transform";
+import { logger, tasks, wait } from "@trigger.dev/sdk";
+import type { uploadTikTokVideo } from "../uploads/upload-tiktok-video";
+import type { copyMediaToSupabase } from "../../media/copy-media-to-supabase";
+import { triggerImageTransform } from "../../media/trigger-image-transform";
 import { PostClient } from "../post-client";
 import axios from "axios";
 import { shouldSkipProcessing } from "../image-processing-utils";
@@ -354,6 +354,14 @@ export class TikTokPostClient extends PostClient {
       failReason = parsedStatusResponse.data.data.fail_reason;
       publicPostId = parsedStatusResponse.publicPostId || publicPostId;
       attempts++;
+
+      logger.info("TikTok publish status response", {
+        publishId,
+        status,
+        publicPostId,
+        attempt: attempts,
+        response: parsedStatusResponse.data,
+      });
 
       const waitingForPublicPostId =
         waitForPublicPostId &&

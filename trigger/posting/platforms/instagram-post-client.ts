@@ -1,5 +1,5 @@
 import { wait } from "@trigger.dev/sdk";
-import { triggerImageTransform } from "../../trigger-image-transform";
+import { triggerImageTransform } from "../../media/trigger-image-transform";
 import { PostClient } from "../post-client";
 import axios from "axios";
 import { normalizePlatform } from "../../lib/platform.utils";
