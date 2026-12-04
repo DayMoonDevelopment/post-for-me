@@ -126,6 +126,16 @@ export interface PinterestConfiguration {
   board_ids?: string[];
   link?: string;
   media?: PostMedia[];
+  board_section_id?: string;
+  dominant_color?: string;
+  parent_pin_id?: string;
+  ai_disclosures?: {
+    values: ("AI_MODIFIED" | "SYNTHETIC_PERFORMER")[];
+  };
+  media_source?: {
+    source_type: "multiple_image_urls";
+    index?: number;
+  };
 }
 
 export interface InstagramAudioConfiguration {

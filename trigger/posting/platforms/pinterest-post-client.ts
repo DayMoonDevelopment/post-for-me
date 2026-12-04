@@ -2,6 +2,7 @@ import { PostClient } from "../post-client";
 import axios from "axios";
 import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadPinterestVideo } from "../uploads/upload-pinterest-video";
+import { validatePinterestConfiguration } from "./pinterest-configuration";
 import {
   PinterestConfiguration,
   PlatformAppCredentials,
@@ -74,6 +75,7 @@ export class PinterestPostClient extends PostClient {
       if (media.length == 0) {
         throw new Error("No files to post");
       }
+      validatePinterestConfiguration(platformConfig ?? {}, media);
 
       const medium = media[0];
       const isVideo = medium.type === "video";
@@ -84,11 +86,23 @@ export class PinterestPostClient extends PostClient {
       }
 
       let mediaSource = {};
-      if (isVideo) {
+      if (platformConfig?.media_source?.source_type === "multiple_image_urls") {
+        mediaSource = {
+          source_type: "multiple_image_urls",
+          items: await Promise.all(
+            media.map(async (item) => ({
+              url: await this.getSignedUrlForFile(item),
+            })),
+          ),
+          ...(platformConfig.media_source.index !== undefined
+            ? { index: platformConfig.media_source.index }
+            : {}),
+        };
+      } else if (isVideo) {
         mediaSource = await this.#getVideoMediaSource({
           account,
           medium,
-          coverImageTimestamp: medium.thumbnail_timestamp_ms || undefined,
+          coverImageTimestamp: medium.thumbnail_timestamp_ms ?? undefined,
         });
       } else {
         mediaSource = {
@@ -106,12 +120,28 @@ export class PinterestPostClient extends PostClient {
         description: string;
         media_source: typeof mediaSource;
         alt_text?: string;
+        board_section_id?: string;
+        dominant_color?: string;
+        parent_pin_id?: string;
+        ai_disclosures?: PinterestConfiguration["ai_disclosures"];
       } = {
         board_id: boardId,
         title: pinTitle.slice(0, 100),
         link: platformConfig?.link,
         description: caption.slice(0, 800),
         media_source: mediaSource,
+        ...(platformConfig?.board_section_id !== undefined
+          ? { board_section_id: platformConfig.board_section_id }
+          : {}),
+        ...(platformConfig?.dominant_color !== undefined
+          ? { dominant_color: platformConfig.dominant_color }
+          : {}),
+        ...(platformConfig?.parent_pin_id !== undefined
+          ? { parent_pin_id: platformConfig.parent_pin_id }
+          : {}),
+        ...(platformConfig?.ai_disclosures !== undefined
+          ? { ai_disclosures: platformConfig.ai_disclosures }
+          : {}),
       };
 
       if (medium.alt_text) {
@@ -220,16 +250,21 @@ export class PinterestPostClient extends PostClient {
     }
 
     const result = await tasks.triggerAndWait<typeof uploadPinterestVideo>(
-      "upload-pinterest-video", { medium, accessToken: account.access_token, mediaUrl },
+      "upload-pinterest-video",
+      { medium, accessToken: account.access_token, mediaUrl },
     );
     if (!result.ok) {
       const error = result.error as { message?: string };
-      throw new Error(error?.message || "Failed to upload Pinterest video", { cause: result.error });
+      throw new Error(error?.message || "Failed to upload Pinterest video", {
+        cause: result.error,
+      });
     }
     this.requests.push(...result.output.requests);
     this.responses.push(...result.output.responses);
     if (!result.output.success) {
-      throw Object.assign(new Error(result.output.message), { response: { data: result.output.error } });
+      throw Object.assign(new Error(result.output.message), {
+        response: { data: result.output.error },
+      });
     }
     const { mediaId } = result.output;
 
@@ -274,7 +309,7 @@ export class PinterestPostClient extends PostClient {
       mediaSource.cover_image_url = medium.thumbnail_url;
     } else {
       mediaSource.cover_image_key_frame_time = Math.round(
-        (coverImageTimestamp || 0) / 1000,
+        (coverImageTimestamp ?? 0) / 1000,
       );
     }
 

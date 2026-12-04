@@ -1,5 +1,16 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import {
+  IsEnum,
+  IsOptional,
+  Matches,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  PinterestAiDisclosuresDto,
+  PinterestMediaSourceDto,
+} from './pinterest-configuration.dto';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
 import { TikTokBusinessMusicSoundInfoDto } from '../../tiktok-business/dto/tiktok-business-music-sound-info.dto';
@@ -64,6 +75,55 @@ export class BaseConfigurationDto {
 
 export class PinterestConfigurationDto extends BaseConfigurationDto {
   @ApiProperty({
+    description:
+      'Section within the selected board, owned by the authenticated Pinterest user. Numeric ID string. Uses existing Pinterest OAuth permissions, not an ad-account login.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^\d+$/)
+  board_section_id?: string;
+
+  @ApiProperty({
+    description:
+      'Dominant Pin color, e.g. #6E7874. Applies to image and video Pins.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^#[\da-f]{6}$/i)
+  dominant_color?: string;
+
+  @ApiProperty({
+    description:
+      'Source Pin ID. Publishing remains limited to new content created by the authenticated user; not a curated-content save API.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^\d+$/)
+  parent_pin_id?: string;
+
+  @ApiProperty({
+    description:
+      'AI declarations for image or video Pins. Account overrides replace this whole object, not individual nested fields.',
+    type: PinterestAiDisclosuresDto,
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @ValidateNested()
+  @Type(() => PinterestAiDisclosuresDto)
+  ai_disclosures?: PinterestAiDisclosuresDto;
+
+  @ApiProperty({
+    description:
+      'Opt in to the stable multiple-image URL source using 2–5 entries from resolved media, all images (no videos). Uses the existing user OAuth scopes and one owned board; no ad-account delegation or ad-only variants. Omitted: only the first media entry is published. Account overrides replace this entire object, including index. Video media.thumbnail_url takes precedence over thumbnail_timestamp_ms for the cover.',
+    type: PinterestMediaSourceDto,
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @ValidateNested()
+  @Type(() => PinterestMediaSourceDto)
+  media_source?: PinterestMediaSourceDto;
+
+  @ApiProperty({
     description: 'Overrides the `title` from the post for Pinterest',
     nullable: true,
     required: false,
@@ -71,7 +131,8 @@ export class PinterestConfigurationDto extends BaseConfigurationDto {
   title?: string;
 
   @ApiProperty({
-    description: 'Pinterest board IDs',
+    description:
+      'Exactly one destination board: only board_ids[0] is used; additional IDs are ignored (no fan-out). If omitted or empty, uses the first available board or creates Post For Me.',
     type: Array,
     items: { type: 'string' },
     nullable: true,
@@ -603,6 +664,9 @@ export class PlatformConfigurationsDto {
     required: false,
     nullable: true,
   })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => PinterestConfigurationDto)
   pinterest?: PinterestConfigurationDto;
 
   @ApiProperty({
@@ -681,6 +745,54 @@ export class PlatformConfigurationsDto {
 
 export class AccountConfigurationDetailsDto {
   @ApiProperty({
+    description:
+      'Pinterest section in the selected destination board. Numeric ID string.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^\d+$/)
+  board_section_id?: string;
+
+  @ApiProperty({
+    description: 'Pinterest dominant color, e.g. #6E7874.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^#[\da-f]{6}$/i)
+  dominant_color?: string;
+
+  @ApiProperty({
+    description:
+      'Pinterest source Pin ID for user-created content, not curated-content saving.',
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @Matches(/^\d+$/)
+  parent_pin_id?: string;
+
+  @ApiProperty({
+    description:
+      'Pinterest AI declarations. Replaces the entire platform ai_disclosures object. Available for image and video Pins with existing user OAuth permissions.',
+    type: PinterestAiDisclosuresDto,
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @ValidateNested()
+  @Type(() => PinterestAiDisclosuresDto)
+  ai_disclosures?: PinterestAiDisclosuresDto;
+
+  @ApiProperty({
+    description:
+      'Pinterest multiple-image URL source: 2–5 resolved media images, no videos, existing user OAuth permissions, one owned board. Replaces the entire platform media_source object (including index); omitted at both levels preserves first-media behavior. No ad-only or beta variants.',
+    type: PinterestMediaSourceDto,
+    required: false,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @ValidateNested()
+  @Type(() => PinterestMediaSourceDto)
+  media_source?: PinterestMediaSourceDto;
+
+  @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
     nullable: false,
@@ -731,7 +843,8 @@ export class AccountConfigurationDetailsDto {
   media?: SocialPostMediaDto[];
 
   @ApiProperty({
-    description: 'Pinterest board IDs',
+    description:
+      'Pinterest destination board IDs. Only the first entry is used; additional entries are ignored, never multi-board publishing. Empty/omitted uses an existing board or creates Post For Me.',
     type: Array,
     items: { type: 'string' },
     nullable: true,
