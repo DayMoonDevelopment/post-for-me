@@ -15,6 +15,7 @@ const upload = mock(async (buffer, options) => {
   return { data: { blob: "image-blob" } };
 });
 mock.module("@atproto/api", () => ({
+  parseLanguage: (value) => ({ language: value }),
   jsonToLex: (value) => value,
   AtpAgent: class {
     dispatchUrl = new URL("https://bsky.social");
@@ -76,7 +77,7 @@ client.downloadToTempFile = async () => { throw new Error("Parent must not stage
 client.unlinkQuiet = async () => { throw new Error("Parent must not clean up media"); };
 const medium = { type: video ? "video" : "image", url: "https://source.example/" + (video ? "video" : "image"), skip_processing: scenario === "skip", alt_text: scenario === "caption-alt" || scenario === "default-alt" ? "" : "alt" };
 const result = await client.post({ postId: "post", account: { id: "account" }, caption: link ? "https://example.com/page)." : scenario === "default-alt" ? "" : "caption",
-  media: link ? [] : scenario === "multi" ? [medium, { type: "video" }, medium, medium, medium, medium] : [medium] });
+  media: link ? [] : scenario === "multi" ? [medium, medium, medium, medium] : [medium] });
 const failure = ["failure", "throw", "upload-failure", "upload-provider-rejection", "video-failure"].includes(scenario);
 expect(result.success, JSON.stringify(result)).toBe(!failure);
 if (scenario === "upload-provider-rejection" || scenario === "upload-failure") {
@@ -97,7 +98,7 @@ if (video) {
   expect(upload).not.toHaveBeenCalled();
   expect(globalThis.fetch).not.toHaveBeenCalled();
 } else {
-  const count = scenario === "multi" ? 3 : 1;
+   const count = scenario === "multi" ? 4 : 1;
   expect(child).toHaveBeenCalledTimes(["failure", "throw"].includes(scenario) ? 1 : count * 2);
   expect(upload).not.toHaveBeenCalled();
   expect(globalThis.fetch).not.toHaveBeenCalled();

@@ -159,6 +159,100 @@ describe('SocialPostsService', () => {
   });
 
   describe('validatePost', () => {
+    it.each([true, false])(
+      'validates effective Bluesky account overrides (valid=%s)',
+      async (valid) => {
+        const { service, client } = buildService();
+        queueFromResults(client, [
+          { data: [{ id: 'conn-1', provider: 'bluesky' }], error: null },
+        ]);
+        const post = await transformPost({
+          ...basePost,
+          platform_configurations: {
+            bluesky: {
+              allow_quotes: false,
+              external: {
+                uri: 'https://old.example',
+                title: 'old',
+                description: 'old',
+              },
+            },
+          },
+          account_configurations: [
+            {
+              social_account_id: 'conn-1',
+              configuration: {
+                allow_quotes: true,
+                external: valid
+                  ? { uri: 'https://new.example', title: '', description: '' }
+                  : { title: 'partial replacement' },
+              },
+            },
+          ],
+        });
+        const result = await service.validatePost({
+          post,
+          projectId: 'project-1',
+        });
+        expect(result.isValid).toBe(valid);
+        if (!valid)
+          expect(result.errors[0]).toContain(
+            'account conn-1: Bluesky external',
+          );
+      },
+    );
+
+    it('rejects non-public Bluesky asset URLs using the existing media URL policy', async () => {
+      const { service, client } = buildService();
+      queueFromResults(client, [
+        { data: [{ id: 'conn-1', provider: 'bluesky' }], error: null },
+      ]);
+      const post = await transformPost({
+        ...basePost,
+        platform_configurations: {
+          bluesky: {
+            external: {
+              uri: 'https://example.com',
+              title: '',
+              description: '',
+              thumb_url: 'http://localhost/thumb',
+            },
+            video_captions: [
+              { lang: 'en', url: 'http://127.0.0.1/captions.vtt' },
+            ],
+          },
+        },
+      });
+      const result = await service.validatePost({
+        post,
+        projectId: 'project-1',
+      });
+      expect(result.isValid).toBe(false);
+      expect(result.errors).toHaveLength(2);
+      expect(
+        result.errors.every((error) =>
+          error.startsWith('Bluesky: media URL cannot'),
+        ),
+      ).toBe(true);
+    });
+
+    it('rejects malformed Bluesky platform options', async () => {
+      const { service, client } = buildService();
+      queueFromResults(client, [
+        { data: [{ id: 'conn-1', provider: 'bluesky' }], error: null },
+      ]);
+      const post = await transformPost({
+        ...basePost,
+        platform_configurations: { bluesky: { allow_quotes: 0 } },
+      });
+      expect(
+        await service.validatePost({ post, projectId: 'project-1' }),
+      ).toEqual({
+        isValid: false,
+        errors: ['Bluesky allow_quotes must be a boolean'],
+      });
+    });
+
     it.each(platformConfigurationCases)(
       'validates transformed platform configurations $name',
       async ({ configurations }) => {

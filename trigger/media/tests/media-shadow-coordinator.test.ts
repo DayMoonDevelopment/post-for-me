@@ -327,6 +327,21 @@ describe("shadow media coordinator graph", () => {
     }
   });
 
+  test("Bluesky shadow transforms every image in a stable ten-image gallery", async () => {
+    const h = harness({
+      localize: () => stored(image, 2_000_000),
+      result: (entry) => entry.job.task === "media.localize" ? entry.response : { ...entry.response, size: 1024 },
+    });
+    const summary = await h.run(post({
+      accounts: [{ id: "gallery", provider: "bluesky" }],
+      media: Array.from({ length: 10 }, (_, index) => ({
+        id: `image-${index}`, url: `https://origin.example/image-${index}`, index,
+      })),
+    }));
+    expect(summary.status).toBe("completed");
+    expect(h.entries.filter((entry) => entry.job.task === "media.transform-image")).toHaveLength(10);
+  });
+
   test("X localizes every image but transforms only the first four in media index order", async () => {
     const h = harness({
       localize: () => stored(image, 6 * 1024 * 1024),

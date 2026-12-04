@@ -1,4 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, IntersectionType } from '@nestjs/swagger';
+import { BlueskyOptionsDto } from './bluesky-options.dto';
 import { IsEnum, IsOptional } from 'class-validator';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
@@ -583,7 +584,19 @@ export class LinkedinConfigurationDto extends BaseConfigurationDto {
   reshare_post_id?: string;
 }
 
-export class BlueskyConfigurationDto extends BaseConfigurationDto {}
+export class BlueskyConfigurationDto extends IntersectionType(
+  BaseConfigurationDto,
+  BlueskyOptionsDto,
+) {
+  @ApiProperty({
+    required: false,
+    type: [String],
+    maxItems: 8,
+    description:
+      'Additional Bluesky hashtags (without #), at most 64 graphemes / 640 bytes each. Does not replace rich-text facets. Account overrides replace the entire array.',
+  })
+  tags?: string[];
+}
 
 export class ThreadsConfigurationDto extends BaseConfigurationDto {
   @ApiProperty({
@@ -679,7 +692,7 @@ export class PlatformConfigurationsDto {
 }
 //
 
-export class AccountConfigurationDetailsDto {
+export class AccountConfigurationDetailsDto extends BlueskyOptionsDto {
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
@@ -798,7 +811,8 @@ export class AccountConfigurationDetailsDto {
   has_paid_product_placement?: boolean;
 
   @ApiProperty({
-    description: 'YouTube video tags',
+    description:
+      'YouTube video tags, or additional Bluesky hashtags (max 8; each max 64 graphemes / 640 bytes, without #). Replaces the entire platform array.',
     type: Array,
     items: { type: 'string' },
     nullable: true,

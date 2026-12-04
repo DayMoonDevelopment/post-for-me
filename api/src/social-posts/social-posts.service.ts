@@ -12,11 +12,13 @@ import type { Provider } from '../lib/dto/global.dto';
 import {
   PlatformConfiguration,
   PlatformConfigurationsDto,
+  BlueskyConfigurationDto,
 } from './dto/post-configurations.dto';
 import { Database, Json } from '../../supabase';
 import { PostValidation } from './dto/post-validation.dto';
 import { SocialPostMetersService } from '../social-post-meters/social-post-meters.service';
 import { normalizePlatform } from '../lib/platform.utils';
+import { validateBlueskyConfiguration } from './bluesky-configuration';
 
 type ProviderTypeEnum = Database['public']['Enums']['social_provider'];
 
@@ -59,6 +61,7 @@ export class SocialPostsService {
 
     const errors: string[] = [];
     const providers: string[] = [];
+    const blueskyAccounts: string[] = [];
 
     if (!post.caption) {
       errors.push('caption is required');
@@ -81,6 +84,9 @@ export class SocialPostsService {
         errors.push('invalid social accounts, not owned by user');
       } else {
         providers.push(...data.map((d) => d.provider));
+        blueskyAccounts.push(
+          ...data.filter((d) => d.provider === 'bluesky').map((d) => d.id),
+        );
       }
     }
 
@@ -154,6 +160,38 @@ export class SocialPostsService {
             }
           }
         }
+      }
+    }
+
+    const validateBluesky = (config: unknown, prefix = '') => {
+      const configErrors = validateBlueskyConfiguration(config);
+      errors.push(...configErrors.map((error) => `${prefix}${error}`));
+      if (configErrors.length) return;
+      const options = config as BlueskyConfigurationDto;
+      const urls = [
+        options.external?.thumb_url,
+        ...(options.video_captions?.map((c) => c.url) ?? []),
+      ];
+      for (const url of urls) {
+        if (url !== undefined)
+          errors.push(
+            ...this.validateMediaUrl(url).map(
+              (error) => `${prefix}Bluesky: ${error}`,
+            ),
+          );
+      }
+    };
+    if (post.platform_configurations?.bluesky !== undefined)
+      validateBluesky(post.platform_configurations.bluesky);
+    for (const id of blueskyAccounts) {
+      const override = post.account_configurations?.find(
+        (c) => c.social_account_id === id,
+      )?.configuration;
+      if (override) {
+        validateBluesky(
+          { ...post.platform_configurations?.bluesky, ...override },
+          `account ${id}: `,
+        );
       }
     }
 

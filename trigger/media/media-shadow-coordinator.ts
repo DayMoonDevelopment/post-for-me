@@ -231,7 +231,7 @@ export async function coordinateShadowMedia(post: ShadowPost, runId: string, dep
       if (account.provider === "tiktok" || account.provider === "tiktok_business") {
         media = media[0] && ready.get(media[0].id)!.media.kind === "video" ? media.slice(0, 1) : media.slice(0, 32);
       }
-      if (account.provider === "bluesky" && media.length > 1) media = media.slice(0, 4);
+      if (account.provider === "bluesky" && media.length > 1) media = media.slice(0, 10);
       if (account.provider === "x" && media.length > 1) media = media.slice(0, 4);
       let firstImage: { width: number; height: number } | undefined;
       // Instagram carousel geometry depends on the completed first image.
