@@ -1,5 +1,12 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import {
+  IsBoolean,
+  IsEnum,
+  IsInt,
+  IsOptional,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
 import { TikTokBusinessMusicSoundInfoDto } from '../../tiktok-business/dto/tiktok-business-music-sound-info.dto';
@@ -215,11 +222,14 @@ export class TiktokConfigurationDto extends BaseConfigurationDto {
   disclose_branded_content?: boolean;
 
   @ApiProperty({
-    description: 'Flag content as AI generated on TikTok',
+    description:
+      'Flag content as AI generated on TikTok. For regular TikTok photos, maps to top-level is_aigc for direct posts and draft uploads; omitted values omit the field, and explicit false is sent unchanged. Uses existing video.publish (direct) or video.upload (draft) authorization. Not a TikTok Business option.',
     nullable: true,
     required: false,
     default: false,
   })
+  @IsOptional()
+  @IsBoolean()
   is_ai_generated?: boolean;
 
   @ApiProperty({
@@ -238,6 +248,19 @@ export class TiktokConfigurationDto extends BaseConfigurationDto {
     default: true,
   })
   auto_add_music?: boolean;
+
+  @ApiProperty({
+    description:
+      'Regular TikTok (Login Kit) photo posts only, including draft uploads; not supported for videos or TikTok Business. Zero-based cover index in the final outgoing photo list, after the existing 32-item limit and video filtering. Must be less than the outgoing photo count. Defaults to the first photo. Direct posts require existing video.publish authorization; drafts require video.upload and must be completed in the TikTok inbox (app version 31.8+). Standard TikTok account, privacy, client audit, and verified media URL restrictions still apply. Account overrides take precedence via a shallow merge; nested configuration objects are replaced as a whole.',
+    required: false,
+    type: Number,
+    minimum: 0,
+    default: 0,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  photo_cover_index?: number;
 }
 
 export class TiktokBusinessConfigurationDto extends BaseConfigurationDto {
@@ -932,7 +955,7 @@ export class AccountConfigurationDetailsDto {
 
   @ApiProperty({
     description:
-      'Flag content as AI generated on TikTok or Instagram, or disclose AI-generated or AI-edited content on Facebook Reels and video Stories. For Facebook, only applies to a single video with placement "reels" or "stories"; ignored for other post types.',
+      'Flag content as AI generated on TikTok or Instagram, or disclose AI-generated or AI-edited content on Facebook Reels and video Stories. Regular TikTok photos (direct or draft) send top-level is_aigc only when configured, preserving false; this photo mapping is not supported by TikTok Business. For Facebook, only applies to a single video with placement "reels" or "stories"; ignored for other post types.',
     nullable: true,
     required: false,
     default: false,
@@ -946,6 +969,19 @@ export class AccountConfigurationDetailsDto {
     default: true,
   })
   auto_add_music?: boolean;
+
+  @ApiProperty({
+    description:
+      'Account override for regular TikTok photo_cover_index. Zero-based index in the final outgoing photo list (after the 32-item limit and video filtering), default 0. Supported for direct photo posts and draft uploads using existing scopes; rejected for videos and not supported for TikTok Business. Account configuration is shallow-merged over platform configuration; nested objects are replaced as a whole. See tiktok.photo_cover_index for account and upload restrictions.',
+    required: false,
+    type: Number,
+    minimum: 0,
+    default: 0,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsInt()
+  @Min(0)
+  photo_cover_index?: number;
 
   @ApiProperty({
     description: 'Poll options for the twitter',

@@ -160,6 +160,8 @@ export interface TiktokConfiguration {
   is_ai_generated?: boolean;
   is_draft?: boolean;
   auto_add_music?: boolean;
+  /** Regular TikTok photos only; index in the final outgoing photo list. Defaults to 0. */
+  photo_cover_index?: number;
 }
 
 export interface TikTokBusinessMusicSoundInfo {
@@ -173,7 +175,10 @@ export interface TikTokBusinessMusicSoundInfo {
   video_original_sound_volume?: number;
 }
 
-export interface TiktokBusinessConfiguration extends TiktokConfiguration {
+export interface TiktokBusinessConfiguration extends Omit<
+  TiktokConfiguration,
+  "photo_cover_index"
+> {
   music_sound_info?: TikTokBusinessMusicSoundInfo;
 }
 

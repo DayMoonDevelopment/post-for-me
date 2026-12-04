@@ -38,7 +38,10 @@ export class TikTokPostClient extends PostClient {
   #clientSecret: string;
   #useSupabaseMedia: boolean;
 
-  constructor(appCredentials: PlatformAppCredentials, useSupabaseMedia = false) {
+  constructor(
+    appCredentials: PlatformAppCredentials,
+    useSupabaseMedia = false,
+  ) {
     super(appCredentials);
 
     this.#clientKey = appCredentials.app_id;
@@ -113,6 +116,12 @@ export class TikTokPostClient extends PostClient {
       const medium = media[0];
       const isVideo = medium.type === "video";
 
+      if (isVideo && platformConfig.photo_cover_index !== undefined) {
+        throw new Error(
+          "TikTok photo_cover_index is only supported for photo posts",
+        );
+      }
+
       let publishId;
       if (isVideo) {
         //Only one video is allowed
@@ -135,11 +144,13 @@ export class TikTokPostClient extends PostClient {
         });
       }
 
-      const { status, failReason, publicPostId } = await this.#getPublishStatus({
-        publishId,
-        account,
-        waitForPublicPostId: !platformConfig?.is_draft,
-      });
+      const { status, failReason, publicPostId } = await this.#getPublishStatus(
+        {
+          publishId,
+          account,
+          waitForPublicPostId: !platformConfig?.is_draft,
+        },
+      );
 
       if (
         (!this.#processedStatuses.includes(status) &&
@@ -466,9 +477,7 @@ export class TikTokPostClient extends PostClient {
     const postInfo = platformData?.is_draft
       ? {
           title: caption,
-          video_cover_timestamp_ms: coverTimestamp
-            ? coverTimestamp
-            : undefined,
+          video_cover_timestamp_ms: coverTimestamp ? coverTimestamp : undefined,
           is_aigc:
             platformData?.is_ai_generated === undefined
               ? false
@@ -492,9 +501,7 @@ export class TikTokPostClient extends PostClient {
             platformData.allow_stitch === undefined
               ? false
               : !platformData.allow_stitch,
-          video_cover_timestamp_ms: coverTimestamp
-            ? coverTimestamp
-            : undefined,
+          video_cover_timestamp_ms: coverTimestamp ? coverTimestamp : undefined,
           brand_content_toggle:
             platformData.disclose_branded_content === undefined
               ? false
@@ -525,7 +532,10 @@ export class TikTokPostClient extends PostClient {
     this.requests.push(...result.output.requests);
     this.responses.push(...result.output.responses);
     if (!result.output.success) {
-      throw Object.assign(new Error(result.output.error.message), result.output.error);
+      throw Object.assign(
+        new Error(result.output.error.message),
+        result.output.error,
+      );
     }
     return result.output.publishId;
   }
@@ -546,12 +556,32 @@ export class TikTokPostClient extends PostClient {
     creatorInfoResponse: any;
   }) {
     const allowedMedia = media.slice(0, this.#maxItems);
+    const outgoingPhotos = allowedMedia.filter(
+      (medium) => medium.type !== "video",
+    );
+    const coverIndex =
+      platformData.photo_cover_index === undefined
+        ? 0
+        : platformData.photo_cover_index;
+    if (
+      !Number.isInteger(coverIndex) ||
+      coverIndex < 0 ||
+      coverIndex >= outgoingPhotos.length
+    ) {
+      throw new Error(
+        `TikTok photo_cover_index must be an integer between 0 and ${outgoingPhotos.length - 1} for the final outgoing photo list`,
+      );
+    }
+    if (
+      platformData.is_ai_generated !== undefined &&
+      typeof platformData.is_ai_generated !== "boolean"
+    ) {
+      throw new Error("TikTok is_ai_generated must be a boolean");
+    }
 
     // Get signed URLs for all images
     const photoUrls = [];
-    for (const medium of allowedMedia) {
-      if (medium.type === "video") continue;
-
+    for (const medium of outgoingPhotos) {
       const signedUrl = await this.#transformImage(medium);
       photoUrls.push(await this.#getUploadUrl(signedUrl));
     }
@@ -562,34 +592,41 @@ export class TikTokPostClient extends PostClient {
         post_info: {
           title: (title ?? "").slice(0, this.#titleLength),
           description: caption,
-          privacy_level: this.#resolvePrivacyLevel({
-            platformData,
-            creatorInfoResponse,
-          }),
-          disable_comment:
-            platformData.allow_comment === undefined
-              ? false
-              : !platformData.allow_comment,
-          auto_add_music:
-            platformData.auto_add_music === undefined
-              ? true
-              : platformData.auto_add_music,
-          brand_content_toggle:
-            platformData.disclose_branded_content === undefined
-              ? false
-              : platformData.disclose_branded_content,
-          brand_organic_toggle:
-            platformData.disclose_your_brand === undefined
-              ? false
-              : platformData.disclose_your_brand,
+          ...(platformData.is_draft
+            ? {}
+            : {
+                privacy_level: this.#resolvePrivacyLevel({
+                  platformData,
+                  creatorInfoResponse,
+                }),
+                disable_comment:
+                  platformData.allow_comment === undefined
+                    ? false
+                    : !platformData.allow_comment,
+                auto_add_music:
+                  platformData.auto_add_music === undefined
+                    ? true
+                    : platformData.auto_add_music,
+                brand_content_toggle:
+                  platformData.disclose_branded_content === undefined
+                    ? false
+                    : platformData.disclose_branded_content,
+                brand_organic_toggle:
+                  platformData.disclose_your_brand === undefined
+                    ? false
+                    : platformData.disclose_your_brand,
+              }),
         },
         source_info: {
           source: "PULL_FROM_URL",
-          photo_cover_index: 0,
+          photo_cover_index: coverIndex,
           photo_images: photoUrls,
         },
         post_mode: platformData?.is_draft ? "MEDIA_UPLOAD" : "DIRECT_POST",
         media_type: "PHOTO",
+        ...(platformData.is_ai_generated === undefined
+          ? {}
+          : { is_aigc: platformData.is_ai_generated }),
       },
       account,
     });
@@ -637,16 +674,14 @@ export class TikTokPostClient extends PostClient {
       return signedUrl;
     }
 
-    const result = await triggerImageTransform(
-      {
-        url: signedUrl,
-        mediumId: medium.id,
-        postId: medium.postId,
-        stored: medium.stored,
-        mediaProcessingBackend: medium.mediaProcessingBackend,
-        platform: "tiktok",
-      },
-    );
+    const result = await triggerImageTransform({
+      url: signedUrl,
+      mediumId: medium.id,
+      postId: medium.postId,
+      stored: medium.stored,
+      mediaProcessingBackend: medium.mediaProcessingBackend,
+      platform: "tiktok",
+    });
     if (!result.ok) {
       throw new Error("Failed to transform TikTok image");
     }
