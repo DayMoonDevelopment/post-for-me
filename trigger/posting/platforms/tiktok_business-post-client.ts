@@ -119,6 +119,15 @@ export class TikTokBusinessPostClient extends PostClient {
   }): Promise<PostResult> {
     let audioIgnoredReason: string | undefined;
     try {
+      if (
+        platformConfig &&
+        "photo_cover_index" in platformConfig &&
+        platformConfig.photo_cover_index !== undefined
+      ) {
+        throw new Error(
+          "photo_cover_index is only supported for regular TikTok photo posts, not TikTok Business",
+        );
+      }
       if (platformConfig?.music_sound_info !== undefined) {
         const isPhotoPost =
           media.length > 0 && media.every((item) => item.type === "image");
