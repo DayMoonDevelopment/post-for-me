@@ -1,9 +1,11 @@
 import { PostClient } from "../post-client";
 import { google, youtube_v3 } from "googleapis";
 import { logger, tasks, wait } from "@trigger.dev/sdk";
-import type { generateYoutubeTimestampThumbnail } from "../../video-child-tasks";
-import type { uploadYoutubeThumbnail } from "../../upload-youtube-thumbnail";
-import type { uploadYoutubeVideo } from "../../upload-youtube-video";
+import { sanitizeMediaServerLog } from "../../media/media-server";
+import type { extractLiveVideoFrameTask } from "../../media/extract-live-video-frame";
+import type { generateYoutubeTimestampThumbnail } from "../../media/video-child-tasks";
+import type { uploadYoutubeThumbnail } from "../uploads/upload-youtube-thumbnail";
+import type { uploadYoutubeVideo } from "../uploads/upload-youtube-video";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -203,16 +205,19 @@ export class YouTubePostClient extends PostClient {
         try {
           await this.#uploadThumbnail(videoId, medium.thumbnail_url, { thumbnailUrl: medium.thumbnail_url });
         } catch (thumbnailError) {
-          console.error("Failed to upload thumbnail:", thumbnailError);
+          console.error("Failed to upload thumbnail:", thumbnailError.message);
         }
       } else if (medium.thumbnail_timestamp_ms != null) {
         try {
-          await this.#uploadThumbnailFromTimestamp(videoId, medium);
+          await this.#uploadThumbnailFromTimestamp(videoId, medium, postId);
         } catch (thumbnailError) {
-          console.error("Failed to upload thumbnail from timestamp:", thumbnailError);
+          console.error("Failed to upload thumbnail from timestamp:", thumbnailError.message);
         }
       }
       const processingResult = await this.#pollProcessingDetails(youtube, videoId);
+      if (processingResult.warning) {
+        warning = [warning, processingResult.warning].filter(Boolean).join("; ");
+      }
       if (!processingResult.success) {
         return {
           success: false,
@@ -233,7 +238,7 @@ export class YouTubePostClient extends PostClient {
         details: { message: processingResult.message, warning, requests: this.requests, responses: this.responses },
       };
     } catch (error: any) {
-      console.error("Error Posting to YouTube:", error);
+      console.error("Error Posting to YouTube:", error.message);
       if (error.response) console.error("YouTube API error response:", error.response.data);
       return {
         success: false,
@@ -242,8 +247,8 @@ export class YouTubePostClient extends PostClient {
         error_message: `Failed to post to Youtube: ${error.message}`,
         details: {
           error: error?.response?.data || (error instanceof Error
-            ? { name: error.name, message: error.message, stack: error.stack, cause: error.cause }
-            : error),
+            ? { name: error.name, message: error.message, stack: error.stack }
+            : { name: error?.name, message: error?.message }),
           requests: this.requests,
           responses: this.responses,
         },
@@ -251,11 +256,35 @@ export class YouTubePostClient extends PostClient {
     }
   }
 
-  async #pollProcessingDetails(youtube: youtube_v3.Youtube, videoId: string): Promise<{ success: boolean; message?: string }> {
+  async #pollProcessingDetails(youtube: youtube_v3.Youtube, videoId: string): Promise<{ success: boolean; message?: string; warning?: string }> {
+    let refreshedAfterUnauthorized = false;
     for (let attempt = 1; attempt <= YouTubePostClient.MAX_PROCESSING_POLL_ATTEMPTS; attempt += 1) {
       this.requests.push({ processingStatusPollRequest: { videoId, attempt } });
       console.log(`Polling YouTube processing status for video ${videoId} (attempt ${attempt}/${YouTubePostClient.MAX_PROCESSING_POLL_ATTEMPTS})`);
-      const response = await youtube.videos.list({ part: ["processingDetails", "status"], id: [videoId] });
+      const getStatus = () => youtube.videos.list({ part: ["processingDetails", "status"], id: [videoId] });
+      let response;
+      try {
+        try {
+          response = await getStatus();
+        } catch (error: any) {
+          const status = error?.response?.status ?? error?.code;
+          if (Number(status) !== 401 || refreshedAfterUnauthorized) throw error;
+          refreshedAfterUnauthorized = true;
+          this.requests.push({ processingStatusRefreshRequest: { videoId, attempt } });
+          await this.#oauth2Client.refreshAccessToken();
+          this.responses.push({ processingStatusRefreshResponse: { videoId, attempt, success: true } });
+          this.requests.push({ processingStatusPollRetryRequest: { videoId, attempt } });
+          response = await getStatus();
+        }
+      } catch (error: any) {
+        // Upload has already completed. A failed status check is not evidence
+        // that the video failed, and must not encourage a duplicate upload.
+        const status = error?.response?.status ?? error?.code;
+        this.responses.push({ processingStatusPollError: { videoId, attempt, status, message: error?.message } });
+        logger.warn("Unable to verify YouTube video processing status", { videoId, attempt, status });
+        const warning = "Video uploaded, but processing status could not be verified. Check YouTube for the status";
+        return { success: true, message: warning, warning };
+      }
       const video = response.data.items?.[0];
       const processingDetails = video?.processingDetails;
       const processingStatus = processingDetails?.processingStatus;
@@ -283,8 +312,23 @@ export class YouTubePostClient extends PostClient {
     return sanitized.length === 0 ? "Untitled Video" : sanitized.slice(0, 100);
   }
 
-  async #uploadThumbnailFromTimestamp(videoId: string, medium: PostMedia): Promise<void> {
+  async #uploadThumbnailFromTimestamp(videoId: string, medium: PostMedia, postId: string): Promise<void> {
     if (medium.thumbnail_timestamp_ms == null) return;
+    if (medium.mediaProcessingBackend === "zenith" && medium.stored) {
+      if (medium.thumbnail_timestamp_ms < 0) {
+        logger.warn("Skipping YouTube thumbnail: negative timestamp", { mediumId: medium.id, atMs: medium.thumbnail_timestamp_ms });
+        return;
+      }
+      const frame = await tasks.triggerAndWait<typeof extractLiveVideoFrameTask>("extract-live-video-frame", {
+        postId, mediumId: medium.id, stored: medium.stored, atMs: Math.round(medium.thumbnail_timestamp_ms),
+      });
+      if (!frame.ok) {
+        const reason = (frame.error as { message?: unknown } | undefined)?.message;
+        throw new Error(`Failed to extract YouTube thumbnail frame from media: ${sanitizeMediaServerLog(typeof reason === "string" ? reason : "unknown")}`);
+      }
+      await this.#uploadThumbnail(videoId, frame.output.url, { thumbnailTimestampMs: medium.thumbnail_timestamp_ms });
+      return;
+    }
     const result = await tasks.triggerAndWait<typeof generateYoutubeTimestampThumbnail>(
       "generate-youtube-timestamp-thumbnail",
       { url: medium.url, timestampMs: medium.thumbnail_timestamp_ms, mediaId: medium.id, mediaProcessingBackend: medium.mediaProcessingBackend },

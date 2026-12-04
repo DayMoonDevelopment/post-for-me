@@ -9,14 +9,24 @@ import {
   SocialAccount,
 } from "../post.types";
 import { logger, tasks, wait } from "@trigger.dev/sdk";
-import type { copyMediaToSupabase } from "../../copy-media-to-supabase";
-import type { uploadFacebookThumbnail } from "../../upload-facebook-thumbnail";
+import type { copyMediaToSupabase } from "../../media/copy-media-to-supabase";
+import type { uploadFacebookThumbnail } from "../uploads/upload-facebook-thumbnail";
 import { normalizePlatform } from "../../lib/platform.utils";
 import {
   extractPlatformError,
   PlatformApiError,
   wrapResponseDataError,
 } from "../platform-error";
+
+interface FacebookPhotoPayload {
+  url: string;
+  published: boolean;
+  caption?: string;
+  access_token: string;
+  tags?: any[];
+  place?: string;
+  alt_text_custom?: string;
+}
 
 export class FacebookPostClient extends PostClient {
   #appCredentials: PlatformAppCredentials;
@@ -53,6 +63,7 @@ export class FacebookPostClient extends PostClient {
   // set to that real ceiling rather than a higher value that's never used.
   static readonly READ_BACK_MAX_DELAY_MS = 4_000;
   static readonly RETRYABLE_RATE_LIMIT_CODES = new Set([4, 17, 32, 613]); // Meta Graph API rate-limit error codes
+  static readonly PHOTO_UPLOAD_RETRY_DELAYS_SECONDS = [5, 15];
 
   constructor(appCredentials: PlatformAppCredentials) {
     super(appCredentials);
@@ -71,7 +82,6 @@ export class FacebookPostClient extends PostClient {
       };
       this.requests.push({
         refreshRequest: `${this.#graphApiUrl}/${this.#oauthApiVersion}/oauth/access_token`,
-        params: refreshParams,
       });
       const response = await axios.get(
         `${this.#graphApiUrl}/${this.#oauthApiVersion}/oauth/access_token`,
@@ -79,7 +89,6 @@ export class FacebookPostClient extends PostClient {
           params: refreshParams,
         },
       );
-      this.responses.push({ refreshResponse: response.data });
 
       if (!response.data.access_token) {
         console.error("Failed to refresh Facebook token", response.data);
@@ -95,7 +104,7 @@ export class FacebookPostClient extends PostClient {
     } catch (error) {
       console.error(
         "Error refreshing Facebook token:",
-        error.response?.data || error,
+        error.response?.data || error.message,
       );
       throw error;
     }
@@ -150,7 +159,11 @@ export class FacebookPostClient extends PostClient {
             }
             switch (platformConfig?.placement) {
               case "stories": {
-                platformId = await this.#publishVideoStory({ account, medium });
+                platformId = await this.#publishVideoStory({
+                  account,
+                  medium,
+                  platformConfig,
+                });
 
                 platformUrl = await this.#getStoryUrl({
                   platformId,
@@ -243,7 +256,6 @@ export class FacebookPostClient extends PostClient {
             url: `${this.#baseUrl}/${platformId}`,
             params: {
               fields: "permalink_url",
-              access_token: account.access_token,
             },
           },
         });
@@ -277,7 +289,7 @@ export class FacebookPostClient extends PostClient {
     } catch (error) {
       console.error(
         "Error posting to Facebook:",
-        error.response?.data || error,
+        error.response?.data || error.message,
       );
 
       const platformError = extractPlatformError(error);
@@ -342,7 +354,6 @@ export class FacebookPostClient extends PostClient {
     this.requests.push({
       createTextRequest: {
         url: `${this.#baseUrl}/${account.social_provider_user_id}/feed`,
-        body: postData,
       },
     });
 
@@ -359,6 +370,106 @@ export class FacebookPostClient extends PostClient {
     return response.data.id;
   }
 
+  async #uploadPhoto({
+    account,
+    medium,
+    payload,
+    placement,
+  }: {
+    account: SocialAccount;
+    medium: PostMedia;
+    payload: FacebookPhotoPayload;
+    placement: "feed" | "carousel" | "stories";
+  }): Promise<{ id: string; post_id?: string }> {
+    const url = `${this.#baseUrl}/${account.social_provider_user_id}/photos`;
+    let mediaHostname: string | undefined;
+    try {
+      mediaHostname = new URL(payload.url).hostname;
+    } catch {
+      // Invalid URLs are left to Graph validation; never log the raw URL.
+    }
+    const metadata = {
+      url,
+      placement,
+      mediaId: medium.id,
+      mediaHostname,
+      captionLength: payload.caption?.length ?? 0,
+      tagCount: payload.tags?.length ?? 0,
+      hasLocation: Boolean(payload.place),
+    };
+    const maxAttempts = FacebookPostClient.PHOTO_UPLOAD_RETRY_DELAYS_SECONDS.length + 1;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      this.requests.push({ photoRequest: { ...metadata, attempt } });
+      const startedAt = Date.now();
+      let responseHeaders: Record<string, any> | undefined;
+      try {
+        const response = await axios.post(url, payload);
+        responseHeaders = response.headers;
+        if (response.data?.error) {
+          throw new PlatformApiError("Failed to upload photo", {
+            message: response.data.error.message || "Failed to upload photo",
+            status: response.status,
+            data: response.data,
+          });
+        }
+        const outcome = {
+          ...metadata,
+          attempt,
+          durationMs: Date.now() - startedAt,
+          status: response.status,
+          outcome: "success",
+        };
+        this.responses.push({ photoResponse: response.data, photoUpload: outcome });
+        logger.info("Facebook photo upload succeeded", outcome);
+        return response.data;
+      } catch (error) {
+        const details = extractPlatformError(error);
+        const graphError = (details.data as any)?.error;
+        const code = graphError?.code;
+        const permanent = this.isTerminalAuthError(error) ||
+          code === 10 || code === 100 || code === 324 ||
+          (code >= 200 && code <= 299);
+        // Unknown/service errors (including code 1/subcode 99), transient
+        // flags, timeouts and 5xx responses can follow a successful write.
+        // Only retry explicit rate-limit rejections, never ambiguous outcomes.
+        const ambiguous = code === 1 || code === 2 ||
+          (details.status !== undefined && details.status >= 500);
+        const retryable = !permanent && !ambiguous && (
+          FacebookPostClient.RETRYABLE_RATE_LIMIT_CODES.has(code) ||
+          details.status === 429
+        );
+        const willRetry = retryable && attempt < maxAttempts;
+        const headers = responseHeaders ?? (error as any)?.response?.headers;
+        const diagnostics = {
+          ...metadata,
+          attempt,
+          durationMs: Date.now() - startedAt,
+          outcome: "error",
+          status: details.status,
+          code,
+          subcode: graphError?.error_subcode,
+          isTransient: graphError?.is_transient,
+          fbtraceId: graphError?.fbtrace_id,
+          traceId: headers?.["x-fb-trace-id"],
+          requestId: headers?.["x-fb-request-id"],
+          appUsage: headers?.["x-app-usage"],
+          pageUsage: headers?.["x-page-usage"],
+          businessUsage: headers?.["x-business-use-case-usage"],
+          willRetry,
+          retryDelaySeconds: willRetry
+            ? FacebookPostClient.PHOTO_UPLOAD_RETRY_DELAYS_SECONDS[attempt - 1]
+            : undefined,
+        };
+        this.responses.push({ photoUpload: diagnostics });
+        logger.warn("Facebook photo upload failed", diagnostics);
+        if (!willRetry) throw error;
+        await wait.for({ seconds: diagnostics.retryDelaySeconds! });
+      }
+    }
+    throw new Error("Facebook photo upload attempts exhausted");
+  }
+
   async #publishPhoto({
     account,
     caption,
@@ -371,18 +482,10 @@ export class FacebookPostClient extends PostClient {
     platformConfig: FacebookConfiguration;
   }): Promise<string> {
     const fileUrl = await this.getSignedUrlForFile(medium);
-    const payload: {
-      url: string;
-      published: boolean;
-      message: string;
-      access_token: string;
-      tags?: any[];
-      place?: string;
-      alt_text_custom?: string;
-    } = {
+    const payload: FacebookPhotoPayload = {
       url: fileUrl,
-      published: true,
-      message: caption,
+      published: false,
+      caption,
       access_token: account.access_token,
     };
 
@@ -398,38 +501,70 @@ export class FacebookPostClient extends PostClient {
         }));
     }
 
-    if (platformConfig?.location) {
-      payload.place = platformConfig.location;
-    }
-
     if (medium.alt_text) {
       payload.alt_text_custom = medium.alt_text;
     }
 
-    this.requests.push({
-      photoRequest: {
-        url: `${this.#videoBaseUrl}/${account.social_provider_user_id}/photos`,
-        data: payload,
-      },
+    const photoResponse = await this.#uploadPhoto({
+      account, medium, payload, placement: "feed",
     });
-    const photoResponse = await axios.post(
-      `${this.#baseUrl}/${account.social_provider_user_id}/photos`,
-      payload,
-    );
 
-    this.responses.push({ photoResponse: photoResponse.data });
-
-    if (photoResponse.data.error) {
-      throw wrapResponseDataError(photoResponse.data, "Failed to upload media");
+    // Upload and feed publication are distinct operations. An album photo
+    // (or an upload response's post_id) is not proof of a published feed post.
+    if (!photoResponse.id) {
+      throw new Error("Facebook photo upload response missing id");
     }
 
-    if (!photoResponse.data.post_id) {
-      logger.error("Facebook photo publish response missing post_id", {
-        photoResponse: photoResponse.data,
-      });
+    const url = `${this.#baseUrl}/${account.social_provider_user_id}/feed`;
+    const body = {
+      message: caption,
+      attached_media: [{ media_fbid: photoResponse.id }],
+      published: true,
+      access_token: account.access_token,
+      ...(platformConfig?.location ? { place: platformConfig.location } : {}),
+    };
+    const metadata = {
+      url,
+      photoId: photoResponse.id,
+      mediaId: medium.id,
+      captionLength: caption.length,
+      hasLocation: Boolean(platformConfig?.location),
+    };
+    this.requests.push({ publishPhotoPostRequest: metadata });
+    const startedAt = Date.now();
+    let responseHeaders: Record<string, any> | undefined;
+    try {
+      // Deliberately no write retries: a failed response may still create a post.
+      const response = await axios.post(url, body);
+      responseHeaders = response.headers;
+      this.responses.push({ publishPhotoPostResponse: response.data });
+      if (response.data?.error) {
+        throw wrapResponseDataError(response.data, "Failed to publish photo post", response.status);
+      }
+      if (!response.data?.id) {
+        throw new Error("Facebook photo feed publish response missing id");
+      }
+      return response.data.id;
+    } catch (error) {
+      const details = extractPlatformError(error);
+      const graphError = (details.data as any)?.error;
+      const headers = responseHeaders ?? (error as any)?.response?.headers;
+      const diagnostics = {
+        ...metadata,
+        durationMs: Date.now() - startedAt,
+        status: details.status,
+        code: graphError?.code,
+        subcode: graphError?.error_subcode,
+        fbtraceId: graphError?.fbtrace_id,
+        traceId: headers?.["x-fb-trace-id"],
+        requestId: headers?.["x-fb-request-id"],
+        outcome: "error",
+        willRetry: false,
+      };
+      this.responses.push({ publishPhotoPost: diagnostics });
+      logger.warn("Facebook photo uploaded but feed publication was not confirmed", diagnostics);
+      throw error;
     }
-
-    return photoResponse.data.post_id || photoResponse.data.id;
   }
 
   async #createCarouselPost({
@@ -453,21 +588,14 @@ export class FacebookPostClient extends PostClient {
         continue;
       }
       const fileUrl = await this.getSignedUrlForFile(medium);
-      const payload: {
-        url: string;
-        message?: string;
-        published: boolean;
-        access_token: string;
-        tags?: any[];
-        alt_text_custom?: string;
-      } = {
+      const payload: FacebookPhotoPayload = {
         url: fileUrl,
         published: false,
         access_token: account.access_token,
       };
 
       if (setCaptionForEachImage) {
-        payload.message = caption;
+        payload.caption = caption;
       }
 
       if (medium.alt_text) {
@@ -486,22 +614,10 @@ export class FacebookPostClient extends PostClient {
           }));
       }
 
-      this.requests.push({
-        photoRequest: {
-          url: `${this.#videoBaseUrl}/${account.social_provider_user_id}/photos`,
-          data: payload,
-        },
+      const photoResponse = await this.#uploadPhoto({
+        account, medium, payload, placement: "carousel",
       });
-      const photoResponse = await axios.post(
-        `${this.#baseUrl}/${account.social_provider_user_id}/photos`,
-        payload,
-      );
-
-      this.responses.push({ photoResponse: photoResponse.data });
-      if (photoResponse.data.error) {
-        throw wrapResponseDataError(photoResponse.data, "Failed to upload image");
-      }
-      mediaIds.push({ media_fbid: photoResponse.data.id });
+      mediaIds.push({ media_fbid: photoResponse.id });
     }
 
     this.requests.push({
@@ -509,7 +625,6 @@ export class FacebookPostClient extends PostClient {
         url: `${this.#baseUrl}/${account.social_provider_user_id}/feed`,
         body: {
           message: caption,
-          access_token: account.access_token,
           attached_media: mediaIds,
         },
       },
@@ -692,7 +807,6 @@ export class FacebookPostClient extends PostClient {
         data: {
           file_url: fileUrl,
           description: caption,
-          access_token: account.access_token,
         },
       },
     });
@@ -759,9 +873,11 @@ export class FacebookPostClient extends PostClient {
   async #publishVideoStory({
     account,
     medium,
+    platformConfig,
   }: {
     account: SocialAccount;
     medium: PostMedia;
+    platformConfig: FacebookConfiguration;
   }): Promise<string> {
     const uploadSessionResponse = await axios.post(
       `${this.#baseUrl}/${account.social_provider_user_id}/video_stories`,
@@ -849,6 +965,9 @@ export class FacebookPostClient extends PostClient {
         video_id: createdMediaId,
         upload_phase: "finish",
         access_token: account.access_token,
+        ...(platformConfig?.is_ai_generated != null
+          ? { is_ai_generated: platformConfig.is_ai_generated }
+          : {}),
       },
     );
 
@@ -915,16 +1034,9 @@ export class FacebookPostClient extends PostClient {
     platformConfig: FacebookConfiguration;
   }): Promise<string> {
     const fileUrl = await this.getSignedUrlForFile(medium);
-    const payload: {
-      url: string;
-      message: string;
-      published: boolean;
-      access_token: string;
-      tags?: any[];
-      place?: string;
-    } = {
+    const payload: FacebookPhotoPayload = {
       url: fileUrl,
-      message: caption,
+      caption,
       published: false,
       access_token: account.access_token,
     };
@@ -945,23 +1057,11 @@ export class FacebookPostClient extends PostClient {
       payload.place = platformConfig.location;
     }
 
-    this.requests.push({
-      photoRequest: {
-        url: `${this.#videoBaseUrl}/${account.social_provider_user_id}/photos`,
-        data: payload,
-      },
+    const photoResponse = await this.#uploadPhoto({
+      account, medium, payload, placement: "stories",
     });
-    const photoResponse = await axios.post(
-      `${this.#baseUrl}/${account.social_provider_user_id}/photos`,
-      payload,
-    );
 
-    this.responses.push({ photoResponse: photoResponse.data });
-    if (photoResponse.data.error) {
-      throw wrapResponseDataError(photoResponse.data, "Failed to upload image");
-    }
-
-    const createdMediaId = photoResponse.data.id;
+    const createdMediaId = photoResponse.id;
 
     const storyResponse = await axios.post(
       `${this.#baseUrl}/${account.social_provider_user_id}/photo_stories`,
@@ -1106,6 +1206,7 @@ export class FacebookPostClient extends PostClient {
       description: string;
       access_token: string;
       place?: string;
+      is_ai_generated?: boolean;
     } = {
       video_id: createdMediaId,
       upload_phase: "finish",
@@ -1116,6 +1217,10 @@ export class FacebookPostClient extends PostClient {
 
     if (platformConfig?.location) {
       reelBody.place = platformConfig.location;
+    }
+
+    if (platformConfig?.is_ai_generated != null) {
+      reelBody.is_ai_generated = platformConfig.is_ai_generated;
     }
 
     const reelResponse = await axios.post(
@@ -1187,7 +1292,7 @@ export class FacebookPostClient extends PostClient {
             data: collaboratorResponse.data,
           });
         } catch (err) {
-          logger.error("Error adding collaborator", { error: err });
+          logger.error("Error adding collaborator", { error: err.message });
         }
       }
     }

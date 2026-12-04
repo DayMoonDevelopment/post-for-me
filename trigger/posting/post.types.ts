@@ -97,9 +97,9 @@ export interface RefreshTokenResult {
 
 export interface PostMedia {
   postId?: string;
-  mediaProcessingBackend?: import("../media-processing-backend").MediaProcessingBackend;
-  stored?: import("../media-recipes").StoredMedia;
-  thumbnail_stored?: import("../media-recipes").StoredMedia;
+  mediaProcessingBackend?: import("../media/media-processing-backend").MediaProcessingBackend;
+  stored?: import("../media/media-recipes").StoredMedia;
+  thumbnail_stored?: import("../media/media-recipes").StoredMedia;
   id: string;
   url: string;
   thumbnail_url?: string | null;
@@ -178,6 +178,8 @@ export interface TiktokBusinessConfiguration extends TiktokConfiguration {
 }
 
 export interface TwitterConfiguration {
+  made_with_ai?: boolean;
+  paid_partnership?: boolean;
   caption?: string;
   media?: PostMedia[];
   poll?: TwitterPoll;
@@ -217,6 +219,8 @@ export interface YoutubeConfiguration {
 }
 
 export interface FacebookConfiguration {
+  /** AI disclosure for Reels and video Stories only. */
+  is_ai_generated?: boolean;
   caption?: string;
   placement?: string;
   media?: PostMedia[];

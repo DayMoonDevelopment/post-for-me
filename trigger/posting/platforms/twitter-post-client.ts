@@ -5,7 +5,7 @@ import {
   TwitterApiTokens,
 } from "twitter-api-v2";
 import { tasks, wait } from "@trigger.dev/sdk";
-import type { uploadTwitterMedia } from "../../upload-twitter-media";
+import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
 import {
@@ -165,6 +165,14 @@ export class TwitterPostClient extends PostClient {
         text: allowedCaption || " ",
       };
 
+      if (typeof platformConfig?.made_with_ai === "boolean") {
+        postPayload.made_with_ai = platformConfig.made_with_ai;
+      }
+
+      if (typeof platformConfig?.paid_partnership === "boolean") {
+        postPayload.paid_partnership = platformConfig.paid_partnership;
+      }
+
       if (mediaIds?.length > 0) {
         postPayload.media = {
           media_ids: mediaIds as
@@ -225,7 +233,7 @@ export class TwitterPostClient extends PostClient {
     } catch (error) {
       console.error(
         `Error posting to Twitter for account ${account.id} :`,
-        error,
+        error.message,
       );
       if (error.data && error.data.errors) {
         console.error(
@@ -259,6 +267,24 @@ export class TwitterPostClient extends PostClient {
     account: SocialAccount;
   }): Promise<string[]> {
     const mediaIds: string[] = [];
+    // OAuth2 user tokens require the v2 media metadata endpoint.
+    const metadataClient = isOAuth2 ? twitterClient.v2 : twitterClient.v1;
+    const setAltText = async (mediaId: string, altText?: string | null) => {
+      if (!altText) return;
+
+      try {
+        await metadataClient.createMediaMetadata(mediaId, {
+          alt_text: { text: altText },
+        });
+      } catch (error) {
+        // Metadata is best-effort; don't prevent publishing uploaded media.
+        console.warn("Failed to set X media alt text; continuing without it", {
+          mediaId,
+          statusCode: error instanceof Error && "code" in error
+            && typeof error.code === "number" ? error.code : undefined,
+        });
+      }
+    };
     if (media.length == 1) {
       const medium = media[0];
       this.requests.push({ uploadRequest: { file: medium } });
@@ -267,11 +293,7 @@ export class TwitterPostClient extends PostClient {
       this.responses.push({ uploadResponse: { mediaId } });
       mediaIds.push(mediaId);
 
-      if (medium.alt_text) {
-        await twitterClient.v1.createMediaMetadata(mediaId, {
-          alt_text: { text: medium.alt_text },
-        });
-      }
+      await setAltText(mediaId, medium.alt_text);
 
       // Add a small delay after successful upload
       await wait.for({ seconds: 1 });
@@ -285,11 +307,7 @@ export class TwitterPostClient extends PostClient {
         this.responses.push({ uploadResponse: { mediaId } });
         mediaIds.push(mediaId);
 
-        if (medium.alt_text) {
-          await twitterClient.v1.createMediaMetadata(mediaId, {
-            alt_text: { text: medium.alt_text },
-          });
-        }
+        await setAltText(mediaId, medium.alt_text);
       }
       // Add a small delay after uploads
       await wait.for({ seconds: 1 });

@@ -1,5 +1,5 @@
 import { tasks } from "@trigger.dev/sdk";
-import type { uploadLinkedInMedia } from "../../upload-linkedin-media";
+import type { uploadLinkedInMedia } from "../uploads/upload-linkedin-media";
 import { PostClient } from "../post-client";
 import {
   LinkedinConfiguration,
@@ -43,8 +43,6 @@ export class LinkedInPostClient extends PostClient {
     });
 
     const data = await response.json();
-
-    this.responses.push({ refreshResponse: data });
 
     if (!response.ok) {
       throw new Error(
@@ -186,7 +184,7 @@ export class LinkedInPostClient extends PostClient {
     } catch (error) {
       console.error(
         `Failed to post to linked for account: ${account.id}`,
-        error,
+        error.message,
       );
       return {
         success: false,
