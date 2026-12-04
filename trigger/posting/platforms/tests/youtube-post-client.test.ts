@@ -56,6 +56,8 @@ const triggerAndWait = mock(async (id, payload) => {
   if (id === "upload-youtube-video") {
     events.push("video-child");
     expect(payload.oauth.credentials).toEqual({ access_token: "current-token", refresh_token: "current-refresh", expiry_date: 123456789 });
+    expect(payload.videoRequest.notifySubscribers).toBe(!["notify-false", "notify-account-false", "notify-inherit-false"].includes(scenario));
+    expect(payload.videoRequest.requestBody).not.toHaveProperty("notifySubscribers");
     const paid = scenario === "paid-true" ? true : scenario === "paid-false" ? false : undefined;
     if (scenario === "configured") {
       expect(payload.videoRequest.part).toEqual(["snippet", "status", "localizations", "recordingDetails", "paidProductPlacementDetails"]);
@@ -113,7 +115,11 @@ globalThis.fetch = mock(async (url, init) => {
   expect(inChild).toBe(true);
   if (init?.method === "HEAD") return new Response(null, { headers: { "content-length": "5", "content-type": "video/mp4" } });
   if (url === "https://example.com/video.mp4") return new Response("video");
-  if (String(url).startsWith("https://www.googleapis.com/upload/")) return scenario === "video-error" ? new Response("denied", { status: 403 }) : new Response(null, { headers: { location: "https://upload.example.com" } });
+  if (String(url).startsWith("https://www.googleapis.com/upload/")) {
+    expect(new URL(url).searchParams.get("notifySubscribers")).toBe(String(!["notify-false", "notify-account-false", "notify-inherit-false"].includes(scenario)));
+    expect(JSON.parse(init.body)).not.toHaveProperty("notifySubscribers");
+    return scenario === "video-error" ? new Response("denied", { status: 403 }) : new Response(null, { headers: { location: "https://upload.example.com" } });
+  }
   if (url === "https://upload.example.com") {
     events.push("video");
     return Response.json({ id: "video-id" });
@@ -130,9 +136,18 @@ console.warn = () => {};
 const { YouTubePostClient } = await import("../youtube-post-client.ts");
 const client = new YouTubePostClient({ app_id: "test", app_secret: "test" });
 const account = { id: "account" };
+const { resolvePlatformConfiguration } = await import("../../resolve-platform-configuration.ts");
+const notifyConfig = resolvePlatformConfiguration(
+  { notify_subscribers: !["notify-false", "notify-account-true", "notify-inherit-false", "notify-account-null"].includes(scenario) },
+  scenario === "notify-account-false" ? { notify_subscribers: false }
+    : scenario === "notify-account-true" ? { notify_subscribers: true }
+    : scenario === "notify-null" || scenario === "notify-account-null" ? { notify_subscribers: null }
+    : scenario === "notify-invalid" ? { notify_subscribers: "false" }
+    : scenario === "notify-zero" ? { notify_subscribers: 0 } : {},
+);
 await client.refreshAccessToken(account);
 const result = JSON.parse(JSON.stringify(await client.post({ postId: "post", account, caption: "caption", media: [{
-  id: "medium", type: "video", url: "https://example.com/video.mp4",
+  id: "medium", type: scenario === "notify-image" ? "image" : "video", url: "https://example.com/video.mp4",
   ...(!["none", "paid-true", "paid-false"].includes(scenario) ? { thumbnail_timestamp_ms: scenario === "zenith-negative" ? -5 : 1250 } : {}),
   ...(scenario.startsWith("zenith") ? { mediaProcessingBackend: "zenith", ...(scenario === "zenith-unstored" ? {} : { stored }) } : {}),
   ...(scenario === "explicit" ?  { thumbnail_url: "https://example.com/explicit.jpg" } : {}),
@@ -140,7 +155,19 @@ const result = JSON.parse(JSON.stringify(await client.post({ postId: "post", acc
   title: " <A>\ntitle ", description: "x".repeat(5001), tags: ["tag"], category_id: "22", default_language: "en",
   privacy_status: "private", made_for_kids: true, contains_synthetic_media: true, embeddable: false, license: "creativeCommon", public_stats_viewable: false, publish_at: "2030-01-01T00:00:00Z",
   localizations: { fr: { title: "<bonjour>", description: "<salut>" } }, recording_date: "2020-01-01T00:00:00Z", has_paid_product_placement: true,
-} : scenario.startsWith("paid-") ? { has_paid_product_placement: scenario === "paid-true" } : undefined })));
+} : scenario.startsWith("paid-") ? { has_paid_product_placement: scenario === "paid-true" } : scenario.startsWith("notify-") ? notifyConfig : undefined })));
+if (["notify-invalid", "notify-zero"].includes(scenario)) {
+  expect(result.success).toBe(false);
+  expect(result.error_message).toContain("notify_subscribers must be a boolean");
+  expect(events).toEqual([]);
+  process.exit(0);
+}
+if (scenario === "notify-image") {
+  expect(result.success).toBe(false);
+  expect(result.error_message).toContain("Only videos are supported for YouTube posts");
+  expect(events).toEqual([]);
+  process.exit(0);
+}
 if (["video-error", "video-framework"].includes(scenario)) {
   expect(result.success).toBe(false);
   expect(events).toEqual(["video-child"]);
@@ -204,7 +231,7 @@ if (["success", "upload-error", "zenith"].includes(scenario)) {
 if (scenario === "upload-error") expect(result.details.responses.some((entry) => entry.thumbnailError?.error === "thumbnail upload failed")).toBe(true);
 `;
 
-for (const scenario of ["success", "explicit", "none", "child-error", "throw", "download-error", "upload-error", "upload-child-error", "upload-throw", "paid-true", "paid-false", "zenith", "zenith-failed", "zenith-throw", "zenith-negative", "zenith-unstored", "video-error", "video-framework", "configured", "processing-failed", "processing-terminated", "processing-pending", "processing-timeout", "poll-401-recovered", "poll-401-persistent", "poll-refresh-failed", "poll-network", "poll-500"]) {
+for (const scenario of ["notify-image", "notify-false", "notify-true", "notify-null", "notify-account-null", "notify-account-false", "notify-account-true", "notify-inherit-false", "notify-invalid", "notify-zero", "success", "explicit", "none", "child-error", "throw", "download-error", "upload-error", "upload-child-error", "upload-throw", "paid-true", "paid-false", "zenith", "zenith-failed", "zenith-throw", "zenith-negative", "zenith-unstored", "video-error", "video-framework", "configured", "processing-failed", "processing-terminated", "processing-pending", "processing-timeout", "poll-401-recovered", "poll-401-persistent", "poll-refresh-failed", "poll-network", "poll-500"]) {
   test(`YouTube thumbnail child boundary: ${scenario}`, async () => {
     const child = Bun.spawn([process.execPath, "--eval", thumbnailHarness], {
       cwd: __dirname,

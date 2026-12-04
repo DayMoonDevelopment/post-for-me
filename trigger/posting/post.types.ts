@@ -196,6 +196,8 @@ export interface YoutubeLocalization {
 
 export interface YoutubeConfiguration {
   caption?: string;
+  // videos.insert query parameter; omitted/null preserves YouTube's true default.
+  notify_subscribers?: boolean | null;
   // snippet fields
   title?: string;
   description?: string;

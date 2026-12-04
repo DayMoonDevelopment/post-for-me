@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import { IsBoolean, IsEnum, IsOptional } from 'class-validator';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
 import { TikTokBusinessMusicSoundInfoDto } from '../../tiktok-business/dto/tiktok-business-music-sound-info.dto';
@@ -386,6 +386,18 @@ export class YoutubeLocalizationDto {
 
 export class YoutubeConfigurationDto extends BaseConfigurationDto {
   @ApiProperty({
+    description:
+      'Whether YouTube should notify channel subscribers about the uploaded video (videos.insert notifySubscribers query parameter). Defaults to true when omitted or null; false suppresses notifications. Video uploads only, using the connected YouTube channel and existing OAuth upload permission; no CMS/content-owner delegation. YouTube controls notification eligibility and delivery.',
+    type: Boolean,
+    nullable: true,
+    required: false,
+    default: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  notify_subscribers?: boolean | null;
+
+  @ApiProperty({
     description: 'Overrides the `title` from the post (maps to snippet.title)',
     nullable: true,
     required: false,
@@ -680,6 +692,18 @@ export class PlatformConfigurationsDto {
 //
 
 export class AccountConfigurationDetailsDto {
+  @ApiProperty({
+    description:
+      "YouTube video upload subscriber notification override (videos.insert notifySubscribers query parameter). Overrides the platform value, including false. Omitted inherits the platform value; null uses YouTube's true default. Uses the connected YouTube channel and existing OAuth upload permission, not CMS delegation. YouTube controls notification eligibility and delivery. Account configuration is shallow-merged; nested objects replace the entire platform object.",
+    type: Boolean,
+    nullable: true,
+    required: false,
+    default: true,
+  })
+  @IsOptional()
+  @IsBoolean()
+  notify_subscribers?: boolean | null;
+
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,

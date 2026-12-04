@@ -11,7 +11,11 @@ import { TimestampedArray } from "../timestamped-array";
 
 type YoutubeVideoPayload = {
   medium: PostMedia;
-  videoRequest: { part: string[]; requestBody: youtube_v3.Schema$Video };
+  videoRequest: {
+    part: string[];
+    requestBody: youtube_v3.Schema$Video;
+    notifySubscribers?: youtube_v3.Params$Resource$Videos$Insert["notifySubscribers"];
+  };
   oauth: {
     clientId: string;
     clientSecret: string;
@@ -59,6 +63,9 @@ class YoutubeVideoUploader {
   }
 
   async upload({ medium, videoRequest }: YoutubeVideoPayload): Promise<youtube_v3.Schema$Video> {
+    if (videoRequest.notifySubscribers != null && typeof videoRequest.notifySubscribers !== "boolean") {
+      throw new Error("YouTube notifySubscribers must be a boolean");
+    }
     let stagedFilePath: string | null = null;
     try {
       const { fileSize, mimeType } = await this.#getRemoteFileInfo(medium.url, { fallbackMimeType: "video/mp4" });
@@ -87,7 +94,7 @@ class YoutubeVideoUploader {
   }): Promise<string> {
     const accessToken = await this.#getAccessToken();
     const part = encodeURIComponent(videoRequest.part.join(","));
-    const url = `https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=${part}`;
+    const url = `https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=${part}&notifySubscribers=${videoRequest.notifySubscribers ?? true}`;
     logger.info("Starting YouTube resumable upload session", { fileSize, mimeType, part: videoRequest.part });
     for (let attempt = 1; attempt <= YoutubeVideoUploader.MAX_SESSION_INIT_ATTEMPTS; attempt += 1) {
       const res = await fetch(url, {
