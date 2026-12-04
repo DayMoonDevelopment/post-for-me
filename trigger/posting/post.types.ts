@@ -239,6 +239,30 @@ export interface LinkedinConfiguration {
 export interface BlueskyConfiguration {
   caption?: string;
   media?: PostMedia[];
+  langs?: string[];
+  self_labels?: ("porn" | "sexual" | "nudity" | "graphic-media")[];
+  tags?: string[];
+  reply?: { root: BlueskyStrongRef; parent: BlueskyStrongRef };
+  quote?: BlueskyStrongRef;
+  external?: {
+    uri: string;
+    title: string;
+    description: string;
+    thumb_url?: string;
+  };
+  video_captions?: { lang: string; url: string }[];
+  reply_controls?: {
+    allow: (
+      | { type: "mention" | "follower" | "following" }
+      | { type: "list"; list: string }
+    )[];
+  };
+  allow_quotes?: boolean;
+}
+
+export interface BlueskyStrongRef {
+  uri: string;
+  cid: string;
 }
 
 export interface ThreadsConfiguration {

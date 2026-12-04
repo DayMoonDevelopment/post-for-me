@@ -1,23 +1,41 @@
 import { PostClient } from "../post-client";
-import { BlobRef, AtpAgent, RichText, AppBskyVideoDefs, jsonToLex } from "@atproto/api";
-import type { uploadBlueskyImage, uploadBlueskyLinkPreview } from "../uploads/upload-bluesky-media";
+import { AtpAgent, RichText, jsonToLex } from "@atproto/api";
+import type {
+  BlobRef,
+  AppBskyVideoDefs,
+  AppBskyFeedPost,
+  AppBskyEmbedVideo,
+  AppBskyEmbedExternal,
+  ComAtprotoRepoApplyWrites,
+  $Typed,
+} from "@atproto/api";
+import { TID } from "@atproto/common-web";
+import {
+  validateBlueskyConfiguration,
+  validateBlueskyMedia,
+} from "../bluesky-configuration";
+import type { BlueskyConfiguration } from "../post.types";
+import type {
+  uploadBlueskyCaptions,
+  uploadBlueskyExternalCard,
+  uploadBlueskyImage,
+  uploadBlueskyLinkPreview,
+} from "../uploads/upload-bluesky-media";
 import { triggerImageTransform } from "../../media/trigger-image-transform";
 import type { uploadBlueskyVideo } from "../uploads/upload-bluesky-video";
 import { shouldSkipProcessing } from "../image-processing-utils";
-import {
+import type {
   PlatformAppCredentials,
   PostMedia,
   PostResult,
   RefreshTokenResult,
   SocialAccount,
 } from "../post.types";
-import { Main } from "@atproto/api/dist/client/types/app/bsky/richtext/facet";
 import { logger, tasks, wait } from "@trigger.dev/sdk/v3";
 
 export class BlueskyPostClient extends PostClient {
   #agent: AtpAgent;
   #charLimit = 300;
-  #maxImages = 4;
   #videoStatusMaxAttempts = 30;
   #videoStatusInitialDelayMs = 5000;
   #videoStatusRetryBackoffMultiplier = 1.5;
@@ -72,20 +90,27 @@ export class BlueskyPostClient extends PostClient {
     account,
     caption,
     media,
+    platformConfig = {},
   }: {
     postId: string;
     account: SocialAccount;
     caption: string;
     media: PostMedia[];
+    platformConfig?: BlueskyConfiguration;
   }): Promise<PostResult> {
     try {
+      const errors = [
+        ...validateBlueskyConfiguration(platformConfig),
+        ...validateBlueskyMedia(platformConfig, media),
+      ];
+      if (errors.length) throw new Error(errors.join("; "));
       const trimmedCaption = caption.slice(0, this.#charLimit);
 
       // Create a new RichText instance with the caption
       const rt = new RichText({ text: trimmedCaption });
       await rt.detectFacets(this.#agent);
 
-      let embed = null;
+      let embed: AppBskyFeedPost.Record["embed"];
 
       switch (true) {
         case media.length == 1: {
@@ -98,6 +123,14 @@ export class BlueskyPostClient extends PostClient {
             embed = {
               $type: "app.bsky.embed.video",
               ...processVideo,
+              ...(medium.alt_text != null ? { alt: medium.alt_text } : {}),
+              ...(platformConfig.video_captions !== undefined
+                ? {
+                    captions: await this.#uploadCaptions(
+                      platformConfig.video_captions,
+                    ),
+                  }
+                : {}),
             };
 
             break;
@@ -120,14 +153,42 @@ export class BlueskyPostClient extends PostClient {
             media,
           });
           if (processedMedia.length > 0) {
-            embed = {
-              $type: "app.bsky.embed.images",
-              images: processedMedia,
-            };
+            embed =
+              processedMedia.length > 4
+                ? {
+                    $type: "app.bsky.embed.gallery",
+                    items: processedMedia.map((image) => ({
+                      $type: "app.bsky.embed.gallery#image" as const,
+                      ...image,
+                    })),
+                  }
+                : {
+                    $type: "app.bsky.embed.images",
+                    images: processedMedia,
+                  };
           }
           break;
         }
         default: {
+          if (platformConfig.external !== undefined) {
+            const result = await tasks.triggerAndWait<
+              typeof uploadBlueskyExternalCard
+            >("upload-bluesky-external-card", {
+              card: platformConfig.external,
+              service: this.#agent.dispatchUrl.toString(),
+              session: this.#agent.session!,
+            });
+            if (!result.ok)
+              throw new Error("Failed to upload Bluesky external card", {
+                cause: result.error,
+              });
+            embed = jsonToLex(
+              result.output,
+            ) as $Typed<AppBskyEmbedExternal.Main>;
+            break;
+          }
+          // A quote without explicit media must not pick up an unrelated scraped URL card.
+          if (platformConfig.quote) break;
           const urlRegex = /(https?:\/\/[^\s]+)/g;
           const matches = [...trimmedCaption.matchAll(urlRegex)];
 
@@ -139,41 +200,36 @@ export class BlueskyPostClient extends PostClient {
         }
       }
 
-      const postPayload: {
-        text: string;
-        facets: Main[] | undefined;
-        embed?:
-          | {
-              $type: string;
-              external: {
-                uri: any;
-                title: string | null;
-                description: string | null;
-                thumb?: BlobRef;
-              };
-            }
-          | {
-              $type: string;
-              images: {
-                alt: any;
-                image: BlobRef;
-                aspectRatio: {
-                  width: number | undefined;
-                  height: number | undefined;
-                };
-              }[];
-            }
-          | {
-              $type: string;
-              video: BlobRef;
-              aspectRatio: {
-                width: number | undefined;
-                height: number | undefined;
-              };
-            };
-      } = {
+      if (platformConfig.quote) {
+        const record = {
+          $type: "app.bsky.embed.record" as const,
+          record: platformConfig.quote,
+        };
+        embed = embed
+          ? { $type: "app.bsky.embed.recordWithMedia", record, media: embed }
+          : record;
+      }
+
+      const postPayload: Partial<AppBskyFeedPost.Record> & { text: string } = {
         text: rt.text,
         facets: rt.facets,
+        ...(platformConfig.langs !== undefined
+          ? { langs: platformConfig.langs }
+          : {}),
+        ...(platformConfig.tags !== undefined
+          ? { tags: platformConfig.tags }
+          : {}),
+        ...(platformConfig.reply !== undefined
+          ? { reply: platformConfig.reply }
+          : {}),
+        ...(platformConfig.self_labels !== undefined
+          ? {
+              labels: {
+                $type: "com.atproto.label.defs#selfLabels" as const,
+                values: platformConfig.self_labels.map((val) => ({ val })),
+              },
+            }
+          : {}),
       };
 
       if (embed) {
@@ -182,7 +238,11 @@ export class BlueskyPostClient extends PostClient {
 
       this.requests.push({ postRequest: postPayload });
 
-      const response = await this.#agent.post(postPayload);
+      const response =
+        platformConfig.reply_controls !== undefined ||
+        platformConfig.allow_quotes !== undefined
+          ? await this.#postWithGates(postPayload, platformConfig)
+          : await this.#agent.post(postPayload);
 
       this.responses.push({ postResponse: response });
       return {
@@ -215,11 +275,87 @@ export class BlueskyPostClient extends PostClient {
     }
   }
 
+  async #uploadCaptions(
+    captions: NonNullable<BlueskyConfiguration["video_captions"]>,
+  ): Promise<AppBskyEmbedVideo.Caption[]> {
+    const result = await tasks.triggerAndWait<typeof uploadBlueskyCaptions>(
+      "upload-bluesky-captions",
+      {
+        captions,
+        service: this.#agent.dispatchUrl.toString(),
+        session: this.#agent.session!,
+      },
+    );
+    if (!result.ok)
+      throw new Error("Failed to upload Bluesky captions", {
+        cause: result.error,
+      });
+    return jsonToLex(result.output) as AppBskyEmbedVideo.Caption[];
+  }
+
+  async #postWithGates(
+    payload: Partial<AppBskyFeedPost.Record> & { text: string },
+    config: BlueskyConfiguration,
+  ): Promise<{ uri: string }> {
+    const rkey = TID.nextStr();
+    const repo = this.#agent.session!.did;
+    const uri = `at://${repo}/app.bsky.feed.post/${rkey}`;
+    const createdAt = new Date().toISOString();
+    const writes: NonNullable<ComAtprotoRepoApplyWrites.InputSchema["writes"]> =
+      [
+        {
+          $type: "com.atproto.repo.applyWrites#create",
+          collection: "app.bsky.feed.post",
+          rkey,
+          value: { ...payload, $type: "app.bsky.feed.post", createdAt },
+        },
+      ];
+    if (config.reply_controls !== undefined)
+      writes.push({
+        $type: "com.atproto.repo.applyWrites#create",
+        collection: "app.bsky.feed.threadgate",
+        rkey,
+        value: {
+          $type: "app.bsky.feed.threadgate",
+          post: uri,
+          createdAt,
+          allow: config.reply_controls.allow.map((rule) => ({
+            $type: `app.bsky.feed.threadgate#${rule.type}Rule`,
+            ...(rule.type === "list" ? { list: rule.list } : {}),
+          })),
+        },
+      });
+    if (config.allow_quotes !== undefined)
+      writes.push({
+        $type: "com.atproto.repo.applyWrites#create",
+        collection: "app.bsky.feed.postgate",
+        rkey,
+        value: {
+          $type: "app.bsky.feed.postgate",
+          post: uri,
+          createdAt,
+          embeddingRules: config.allow_quotes
+            ? []
+            : [{ $type: "app.bsky.feed.postgate#disableRule" }],
+        },
+      });
+    this.requests.push({
+      applyWritesRequest: { repo, writes, validate: true },
+    });
+    const response = await this.#agent.com.atproto.repo.applyWrites({
+      repo,
+      writes,
+      validate: true,
+    });
+    this.responses.push({ applyWritesResponse: response.data });
+    return { uri };
+  }
+
   async #processVideo({ medium }: { medium: PostMedia }): Promise<{
     video: BlobRef;
     aspectRatio: {
-      width: number | undefined;
-      height: number | undefined;
+      width: number;
+      height: number;
     };
   }> {
     const { data: serviceAuth } =
@@ -232,17 +368,34 @@ export class BlueskyPostClient extends PostClient {
     const token = serviceAuth.token;
 
     const result = await tasks.triggerAndWait<typeof uploadBlueskyVideo>(
-      "upload-bluesky-video", { url: medium.url, mediumId: medium.id, stored: medium.stored, skipProcessing: shouldSkipProcessing(medium), token, did: this.#agent.session!.did, mediaProcessingBackend: medium.mediaProcessingBackend, postId: medium.postId },
+      "upload-bluesky-video",
+      {
+        url: medium.url,
+        mediumId: medium.id,
+        stored: medium.stored,
+        skipProcessing: shouldSkipProcessing(medium),
+        token,
+        did: this.#agent.session!.did,
+        mediaProcessingBackend: medium.mediaProcessingBackend,
+        postId: medium.postId,
+      },
     );
     if (!result.ok) {
       const error = result.error as { message?: string };
-      throw new Error(error?.message || "Failed to upload Bluesky video", { cause: result.error });
+      throw new Error(error?.message || "Failed to upload Bluesky video", {
+        cause: result.error,
+      });
     }
     this.requests.push(...result.output.requests);
     this.responses.push(...result.output.responses);
-    if (!result.output.success) throw Object.assign(new Error(), result.output.error);
+    if (!result.output.success)
+      throw Object.assign(new Error(), result.output.error);
     const { width, height } = result.output;
-    const jobStatus = jsonToLex(result.output.jobStatus) as AppBskyVideoDefs.JobStatus;
+    if (!width || !height)
+      throw new Error("Bluesky video requires valid dimensions");
+    const jobStatus = jsonToLex(
+      result.output.jobStatus,
+    ) as AppBskyVideoDefs.JobStatus;
 
     if (!jobStatus.jobId) {
       logger.error("Error starting video upload job", {
@@ -375,39 +528,52 @@ export class BlueskyPostClient extends PostClient {
       alt: string;
       image: BlobRef;
       aspectRatio: {
-        width: number | undefined;
-        height: number | undefined;
+        width: number;
+        height: number;
       };
     }[]
   > {
     const images = [];
-    const allowedMedia = media.slice(0, this.#maxImages);
-    for (const medium of allowedMedia) {
-      const isVideo = medium.type === "video";
-
-      if (isVideo) {
-        continue;
-      }
-
-      const result = await triggerImageTransform(
-        { url: medium.url, mediumId: medium.id, stored: medium.stored, platform: "bluesky", skipProcessing: shouldSkipProcessing(medium), mediaProcessingBackend: medium.mediaProcessingBackend, postId: medium.postId },
-      );
+    for (const medium of media) {
+      const result = await triggerImageTransform({
+        url: medium.url,
+        mediumId: medium.id,
+        stored: medium.stored,
+        platform: "bluesky",
+        skipProcessing: shouldSkipProcessing(medium),
+        mediaProcessingBackend: medium.mediaProcessingBackend,
+        postId: medium.postId,
+      });
       if (!result.ok) {
-        throw new Error("Failed to prepare Bluesky image", { cause: result.error });
+        throw new Error("Failed to prepare Bluesky image", {
+          cause: result.error,
+        });
       }
       const { width, height, mimeType: encoding, url } = result.output;
-      const uploadResult = await tasks.triggerAndWait<typeof uploadBlueskyImage>(
-        "upload-bluesky-image",
-        { url, encoding, service: this.#agent.dispatchUrl.toString(), session: this.#agent.session! },
-      );
+      if (!width || !height)
+        throw new Error("Bluesky images require valid dimensions");
+      const uploadResult = await tasks.triggerAndWait<
+        typeof uploadBlueskyImage
+      >("upload-bluesky-image", {
+        url,
+        encoding,
+        service: this.#agent.dispatchUrl.toString(),
+        session: this.#agent.session!,
+      });
       if (!uploadResult.ok) {
         const childError = uploadResult.error;
-        const message = childError && typeof childError === "object" &&
-          "message" in childError && typeof childError.message === "string" && childError.message
-          ? childError.message
-          : "Failed to upload Bluesky image";
+        const message =
+          childError &&
+          typeof childError === "object" &&
+          "message" in childError &&
+          typeof childError.message === "string" &&
+          childError.message
+            ? childError.message
+            : "Failed to upload Bluesky image";
         throw Object.assign(new Error(), {
-          name: "Error", message, cause: childError,
+          name: "Error",
+          message,
+          cause: childError,
         });
       }
 
@@ -424,25 +590,36 @@ export class BlueskyPostClient extends PostClient {
     return images;
   }
 
-  async #fetchEmbedCard(url: string): Promise<{
-    $type: string;
-    external: {
-      uri: string;
-      title: string | null;
-      description: string | null;
-      thumb?: BlobRef;
-    };
-  } | null> {
+  async #fetchEmbedCard(
+    url: string,
+  ): Promise<$Typed<AppBskyEmbedExternal.Main> | undefined> {
     try {
-      const result = await tasks.triggerAndWait<typeof uploadBlueskyLinkPreview>(
-        "upload-bluesky-link-preview",
-        { url, service: this.#agent.dispatchUrl.toString(), session: this.#agent.session! },
-      );
-      if (!result.ok) throw new Error("Failed to create Bluesky embed card", { cause: result.error });
-      return jsonToLex(result.output) as typeof result.output;
+      const result = await tasks.triggerAndWait<
+        typeof uploadBlueskyLinkPreview
+      >("upload-bluesky-link-preview", {
+        url,
+        service: this.#agent.dispatchUrl.toString(),
+        session: this.#agent.session!,
+      });
+      if (!result.ok)
+        throw new Error("Failed to create Bluesky embed card", {
+          cause: result.error,
+        });
+      if (!result.output) return undefined;
+      const card = jsonToLex(result.output) as NonNullable<
+        typeof result.output
+      >;
+      return {
+        $type: "app.bsky.embed.external",
+        external: {
+          ...card.external,
+          title: card.external.title ?? "",
+          description: card.external.description ?? "",
+        },
+      };
     } catch (error) {
       console.error("Error creating embed card:", error);
-      return null;
+      return undefined;
     }
   }
 }
