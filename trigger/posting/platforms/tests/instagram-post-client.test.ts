@@ -5,6 +5,7 @@ import type {
   PostMedia,
   SocialAccount,
 } from "../../post.types";
+import { resolvePlatformConfiguration } from "../../resolve-platform-configuration";
 
 // PFM-1218 / PFM-1209: Instagram post failures (a single container-creation
 // call, a carousel item, the carousel parent container, or the publish call)
@@ -165,12 +166,329 @@ const publishCarousel = () =>
     platformConfig: {},
   });
 
+describe("InstagramPostClient caption add-ons and partnerships", () => {
+  const poll = { option_a: "Yes", option_b: "No" };
+  const fields = [
+    "poll_attachment",
+    "is_poll_duration_extended",
+    "is_comment_prompt_used",
+    "is_paid_partnership",
+    "branded_content_sponsor_ids",
+  ];
+
+  test("surfaces add-on attachment failure without misreporting an already published post", async () => {
+    publishBehavior = () => ({
+      data: {
+        id: "published",
+        caption_add_on_attachment_status: "POLL_CREATION_FAILURE",
+      },
+    });
+    const result = await makeClient().post({
+      postId: "post_1",
+      account: makeAccount(),
+      caption: "Question?",
+      media: [makeVideoMedium("video")],
+      platformConfig: { poll_attachment: poll },
+    });
+    expect(result.success).toBe(true);
+    expect(result.details.caption_add_on_attachment_status).toBe(
+      "POLL_CREATION_FAILURE",
+    );
+  });
+
+  test("rejects self-sponsorship", async () => {
+    const account = { ...makeAccount(), social_provider_user_id: "123" };
+    const result = await makeClient().post({
+      postId: "post_1",
+      account,
+      caption: "",
+      media: [makeVideoMedium("video")],
+      platformConfig: { branded_content_sponsor_ids: ["123"] },
+    });
+    expect(result.success).toBe(false);
+    expect(result.error_message).toContain("itself");
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  for (const format of ["image", "reel", "carousel"]) {
+    for (const addon of ["poll", "prompt"]) {
+      test(`${format} maps ${addon} and partnership options only onto the top-level container`, async () => {
+        const image: PostMedia = {
+          id: "image",
+          type: "image",
+          url: "https://cdn.example.com/image.jpg",
+          skip_processing: true,
+        };
+        const media =
+          format === "image"
+            ? [image]
+            : format === "reel"
+              ? [makeVideoMedium("video")]
+              : [image, makeVideoMedium("video")];
+        const platformConfig: InstagramConfiguration = {
+          ...(addon === "poll"
+            ? {
+                poll_attachment: poll,
+                is_poll_duration_extended: false,
+                is_comment_prompt_used: false,
+              }
+            : { is_comment_prompt_used: true }),
+          is_paid_partnership: true,
+          branded_content_sponsor_ids: ["99999999999999999999"],
+        };
+        const original = JSON.stringify(platformConfig);
+        const result = await makeClient().post({
+          postId: "post_1",
+          account: makeAccount(),
+          caption: "  Your choice?  ",
+          media,
+          platformConfig,
+        });
+        expect(result.success).toBe(true);
+        const parentCalls = axiosPost.mock.calls.filter(
+          ([url, payload]) =>
+            url.endsWith("/media") && !payload.is_carousel_item,
+        );
+        expect(parentCalls).toHaveLength(1);
+        expect(parentCalls[0][1]).toMatchObject({
+          ...platformConfig,
+          caption: "Your choice?",
+        });
+        for (const [url, payload] of axiosPost.mock.calls) {
+          if (payload.is_carousel_item || url.endsWith("/media_publish")) {
+            for (const field of fields)
+              expect(payload).not.toHaveProperty(field);
+          }
+        }
+        expect(JSON.stringify(platformConfig)).toBe(original);
+      });
+    }
+  }
+
+  test("omitted options preserve payload defaults", async () => {
+    await publishSingle();
+    for (const [, payload] of axiosPost.mock.calls) {
+      for (const field of fields) expect(payload).not.toHaveProperty(field);
+    }
+  });
+
+  test("effective account overrides preserve false, clear sponsors, and replace the whole poll", async () => {
+    const platformConfig = resolvePlatformConfiguration(
+      {
+        poll_attachment: { ...poll, option_c: "Maybe" },
+        is_poll_duration_extended: true,
+        is_comment_prompt_used: false,
+        is_paid_partnership: true,
+        branded_content_sponsor_ids: ["123"],
+      },
+      {
+        poll_attachment: { option_a: " New A ", option_b: "New B" },
+        is_poll_duration_extended: false,
+        is_paid_partnership: false,
+        branded_content_sponsor_ids: [],
+      },
+    );
+    const result = await makeClient().post({
+      postId: "post_1",
+      account: makeAccount(),
+      caption: "Question?",
+      media: [makeVideoMedium("video")],
+      platformConfig,
+    });
+    expect(result.success).toBe(true);
+    expect(axiosPost.mock.calls[0][1]).toMatchObject({
+      poll_attachment: { option_a: "New A", option_b: "New B" },
+      is_poll_duration_extended: false,
+      is_comment_prompt_used: false,
+      is_paid_partnership: false,
+      branded_content_sponsor_ids: [],
+    });
+    expect(axiosPost.mock.calls[0][1].poll_attachment).not.toHaveProperty(
+      "option_c",
+    );
+  });
+
+  test("label-only partnership and zero thumbnail offset reach the upload", async () => {
+    const result = await makeClient().post({
+      postId: "post_1",
+      account: makeAccount(),
+      caption: "",
+      media: [{ ...makeVideoMedium("video"), thumbnail_timestamp_ms: 0 }],
+      platformConfig: { is_paid_partnership: true },
+    });
+    expect(result.success).toBe(true);
+    expect(axiosPost.mock.calls[0][1]).toMatchObject({
+      is_paid_partnership: true,
+      thumb_offset: 0,
+    });
+    expect(axiosPost.mock.calls[0][1]).not.toHaveProperty(
+      "branded_content_sponsor_ids",
+    );
+  });
+
+  test.each(["metadata", "legacy-token"])(
+    "rejects every Facebook-only option for Instagram Login (%s), including false",
+    async (kind) => {
+      const account = makeAccount();
+      if (kind === "metadata")
+        account.social_provider_metadata = { connection_type: "instagram" };
+      else account.access_token = "IG_legacy";
+      for (const platformConfig of [
+        { poll_attachment: poll },
+        { is_poll_duration_extended: false },
+        { is_comment_prompt_used: false },
+        { is_paid_partnership: false },
+        { branded_content_sponsor_ids: [] },
+      ]) {
+        const result = await makeClient().post({
+          postId: "post_1",
+          account,
+          caption: "Question?",
+          media: [makeVideoMedium("video")],
+          platformConfig,
+        });
+        expect(result.success).toBe(false);
+        expect(result.error_message).toContain("Facebook Login");
+      }
+      expect(axiosPost).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([
+    { poll_attachment: null },
+    { poll_attachment: {} },
+    { poll_attachment: { option_a: " ", option_b: "B" } },
+    { poll_attachment: { option_a: "A".repeat(26), option_b: "B" } },
+    { poll_attachment: { ...poll, option_d: "D" } },
+    { poll_attachment: { ...poll, extra: "ignored?" } },
+    {
+      poll_attachment: Object.fromEntries(
+        ["a", "b", "c", "d"].map((key) => [`option_${key}`, '"'.repeat(25)]),
+      ),
+    },
+    { poll_attachment: poll, is_comment_prompt_used: true },
+    { is_poll_duration_extended: false },
+    { is_poll_duration_extended: true },
+    { is_comment_prompt_used: "false" },
+    { is_paid_partnership: 0 },
+    { branded_content_sponsor_ids: [123] },
+    { branded_content_sponsor_ids: ["1", "2", "3"] },
+    { branded_content_sponsor_ids: ["1", "1"] },
+    { branded_content_sponsor_ids: ["0"] },
+    { branded_content_sponsor_ids: ["username"] },
+    { branded_content_sponsor_ids: ["123"], is_paid_partnership: false },
+  ])(
+    "rejects malformed or conflicting options before upload: %j",
+    async (platformConfig) => {
+      const result = await makeClient().post({
+        postId: "post_1",
+        account: makeAccount(),
+        caption: "Question?",
+        media: [makeVideoMedium("video")],
+        platformConfig: platformConfig as InstagramConfiguration,
+      });
+      expect(result.success).toBe(false);
+      expect(axiosPost).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([{ poll_attachment: poll }, { is_comment_prompt_used: true }])(
+    "rejects Stories, empty captions, and unsupported media for %j",
+    async (platformConfig) => {
+      for (const overrides of [
+        { caption: " \r\n\t " },
+        { platformConfig: { ...platformConfig, placement: "stories" } },
+        { media: [] },
+        { media: [{ ...makeVideoMedium("audio"), type: "audio" }] },
+      ]) {
+        const result = await makeClient().post({
+          postId: "post_1",
+          account: makeAccount(),
+          caption: "Question?",
+          media: [makeVideoMedium("video")],
+          platformConfig,
+          ...overrides,
+        });
+        expect(result.success).toBe(false);
+      }
+      expect(axiosPost).not.toHaveBeenCalled();
+    },
+  );
+
+  test("poll lengths count emoji as single characters", async () => {
+    const result = await makeClient().post({
+      postId: "post_1",
+      account: makeAccount(),
+      caption: "Question?",
+      media: [makeVideoMedium("video")],
+      platformConfig: {
+        poll_attachment: { option_a: "😀".repeat(25), option_b: "B" },
+      },
+    });
+    expect(result.success).toBe(true);
+  });
+});
+
+describe("Instagram API versions", () => {
+  test("retains supported defaults and uses the Facebook version for OAuth refresh", async () => {
+    const keys = [
+      "FACEBOOK_API_VERSION",
+      "INSTAGRAM_API_VERSION",
+      "FACEBOOK_OAUTH_API_VERSION",
+    ] as const;
+    const original = keys.map((key) => process.env[key]);
+    try {
+      for (const key of keys) delete process.env[key];
+      const client = makeClient();
+      expect(client.getApiBaseUrl(makeAccount())).toBe(
+        "https://graph.facebook.com/v25.0",
+      );
+      expect(
+        client.getApiBaseUrl({ ...makeAccount(), access_token: "IG_direct" }),
+      ).toBe("https://graph.instagram.com/v23.0");
+      await client.refreshAccessToken(makeAccount()).catch(() => undefined);
+      expect(axiosGet.mock.calls.at(-1)?.[0]).toBe(
+        "https://graph.facebook.com/v25.0/oauth/access_token",
+      );
+      process.env.FACEBOOK_API_VERSION = "v26.0";
+      await makeClient()
+        .refreshAccessToken(makeAccount())
+        .catch(() => undefined);
+      expect(axiosGet.mock.calls.at(-1)?.[0]).toContain(
+        "/v26.0/oauth/access_token",
+      );
+      process.env.FACEBOOK_OAUTH_API_VERSION = "v24.0";
+      await makeClient()
+        .refreshAccessToken(makeAccount())
+        .catch(() => undefined);
+      expect(axiosGet.mock.calls.at(-1)?.[0]).toContain(
+        "/v24.0/oauth/access_token",
+      );
+    } finally {
+      keys.forEach((key, index) => {
+        if (original[index] === undefined) delete process.env[key];
+        else process.env[key] = original[index];
+      });
+    }
+  });
+});
+
 describe("InstagramPostClient media tag platform filters", () => {
   for (const carousel of [false, true]) {
     test(`matches case and whitespace variants for ${carousel ? "carousel" : "single media"} without changing input`, async () => {
-      const tags = ["instagram", "Instagram", "INSTAGRAM", " \tInStAgRaM\n", "facebook"].flatMap(
-        (platform, index) => ["user", "product", "other"].map((type) => ({
-          platform, type, id: `${type}_${index}`, x: 0.2, y: 0.3,
+      const tags = [
+        "instagram",
+        "Instagram",
+        "INSTAGRAM",
+        " \tInStAgRaM\n",
+        "facebook",
+      ].flatMap((platform, index) =>
+        ["user", "product", "other"].map((type) => ({
+          platform,
+          type,
+          id: `${type}_${index}`,
+          x: 0.2,
+          y: 0.3,
         })),
       );
       const medium: PostMedia = {
@@ -180,7 +498,9 @@ describe("InstagramPostClient media tag platform filters", () => {
         skip_processing: true,
         tags,
       };
-      const media = carousel ? [medium, { ...medium, id: "media_2" }] : [medium];
+      const media = carousel
+        ? [medium, { ...medium, id: "media_2" }]
+        : [medium];
       const originalInput = JSON.stringify(media);
 
       const result = await makeClient().post({
@@ -192,17 +512,32 @@ describe("InstagramPostClient media tag platform filters", () => {
       });
 
       expect(result.success).toBe(true);
-      const itemCalls = axiosPost.mock.calls.filter(([url, payload]) =>
-        url.endsWith("/media") && payload.media_type !== "CAROUSEL",
+      const itemCalls = axiosPost.mock.calls.filter(
+        ([url, payload]) =>
+          url.endsWith("/media") && payload.media_type !== "CAROUSEL",
       );
       expect(itemCalls).toHaveLength(media.length);
       for (const [, payload] of itemCalls) {
-        expect(payload.user_tags).toEqual(tags.slice(0, 12).filter((tag) => tag.type === "user").map((tag) => ({
-          username: tag.id, x: tag.x, y: tag.y,
-        })));
-        expect(payload.product_tags).toEqual(tags.slice(0, 12).filter((tag) => tag.type === "product").map((tag) => ({
-          product_id: tag.id, x: tag.x, y: tag.y,
-        })));
+        expect(payload.user_tags).toEqual(
+          tags
+            .slice(0, 12)
+            .filter((tag) => tag.type === "user")
+            .map((tag) => ({
+              username: tag.id,
+              x: tag.x,
+              y: tag.y,
+            })),
+        );
+        expect(payload.product_tags).toEqual(
+          tags
+            .slice(0, 12)
+            .filter((tag) => tag.type === "product")
+            .map((tag) => ({
+              product_id: tag.id,
+              x: tag.x,
+              y: tag.y,
+            })),
+        );
       }
       expect(JSON.stringify(media)).toBe(originalInput);
     });
@@ -211,80 +546,122 @@ describe("InstagramPostClient media tag platform filters", () => {
 
 describe("InstagramPostClient audio selection", () => {
   test("sends audio configuration only on Reel container creation and preserves zero volumes", async () => {
-    const audio = { audio_id: "99999999999999999999", audio_volume: 0, video_volume: 0 };
+    const audio = {
+      audio_id: "99999999999999999999",
+      audio_volume: 0,
+      video_volume: 0,
+    };
     const result = await makeClient().post({
       postId: "post_1",
       account: makeAccount(),
       caption: "caption",
       media: [makeVideoMedium("media_1")],
-      platformConfig: { audio_configuration: audio, audio_name: "Original name" },
+      platformConfig: {
+        audio_configuration: audio,
+        audio_name: "Original name",
+      },
     });
     expect(result.success).toBe(true);
     const create = axiosPost.mock.calls.find(([url]) => url.endsWith("/media"));
-    expect(create?.[1]).toMatchObject({ media_type: "REELS", audio_configuration: audio, audio_name: "Original name" });
-    const publish = axiosPost.mock.calls.find(([url]) => url.endsWith("/media_publish"));
+    expect(create?.[1]).toMatchObject({
+      media_type: "REELS",
+      audio_configuration: audio,
+      audio_name: "Original name",
+    });
+    const publish = axiosPost.mock.calls.find(([url]) =>
+      url.endsWith("/media_publish"),
+    );
     expect(publish?.[1]).not.toHaveProperty("audio_configuration");
   });
 
   test("does not add selection fields when omitted", async () => {
     await publishSingle();
-    expect(axiosPost.mock.calls[0][1]).not.toHaveProperty("audio_configuration");
+    expect(axiosPost.mock.calls[0][1]).not.toHaveProperty(
+      "audio_configuration",
+    );
   });
 
-  test.each([
-    { placement: "stories" },
-    { photo: true },
-    { carousel: true },
-  ])("ignores audio for unsupported media and placements: %j", async (options) => {
-    const account = makeAccount();
-    const video = makeVideoMedium("media_1");
-    const media = "carousel" in options ? [video, video] : [{ ...video, type: "photo" in options ? "image" : "video", skip_processing: true }];
-    // Even malformed selection must not fail a post it cannot apply to.
-    const platformConfig = { audio_configuration: {} } as InstagramConfiguration;
-    const originalAudio = platformConfig.audio_configuration;
-    if ("placement" in options) platformConfig.placement = options.placement;
-    const result = await makeClient().post({
-      postId: "post_1", account, caption: "caption", media,
-      platformConfig,
-    });
-    expect(result.success).toBe(true);
-    expect(axiosPost).toHaveBeenCalled();
-    expect(result.details.audio_ignored_reason).toContain("single video Reel");
-    for (const [, payload] of axiosPost.mock.calls) {
-      expect(payload).not.toHaveProperty("audio_configuration");
-    }
-    expect(platformConfig.audio_configuration).toBe(originalAudio);
-  });
-
-  test.each(["direct", "legacy"])("ignores audio on an unsupported connection: %s", async (connection) => {
-    const account = makeAccount();
-    if (connection === "direct") account.social_provider_metadata = { connection_type: "instagram" };
-    else account.access_token = "IG_legacy";
-    const result = await makeClient().post({
-      postId: "post_1", account, caption: "caption",
-      media: [makeVideoMedium("media_1")],
-      platformConfig: { audio_configuration: {} } as InstagramConfiguration,
-    });
-    expect(result.success).toBe(true);
-    expect(result.details.audio_ignored_reason).toContain("Facebook Login");
-    expect(axiosPost).toHaveBeenCalled();
-    for (const [url, payload] of axiosPost.mock.calls) {
-      expect(url).toStartWith("https://graph.instagram.com/");
-      expect(payload).not.toHaveProperty("audio_configuration");
-    }
-  });
-
-  test.each([null, {}, { audio_id: 123 }, { audio_id: "" }, { audio_id: "123", audio_volume: 101 }])(
-    "rejects malformed audio configuration %j", async (audio) => {
+  test.each([{ placement: "stories" }, { photo: true }, { carousel: true }])(
+    "ignores audio for unsupported media and placements: %j",
+    async (options) => {
+      const account = makeAccount();
+      const video = makeVideoMedium("media_1");
+      const media =
+        "carousel" in options
+          ? [video, video]
+          : [
+              {
+                ...video,
+                type: "photo" in options ? "image" : "video",
+                skip_processing: true,
+              },
+            ];
+      // Even malformed selection must not fail a post it cannot apply to.
+      const platformConfig = {
+        audio_configuration: {},
+      } as InstagramConfiguration;
+      const originalAudio = platformConfig.audio_configuration;
+      if ("placement" in options) platformConfig.placement = options.placement;
       const result = await makeClient().post({
-        postId: "post_1", account: makeAccount(), caption: "caption",
-        media: [makeVideoMedium("media_1")],
-        platformConfig: { audio_configuration: audio } as InstagramConfiguration,
+        postId: "post_1",
+        account,
+        caption: "caption",
+        media,
+        platformConfig,
       });
-      expect(result.success).toBe(false);
-      expect(axiosPost).not.toHaveBeenCalled();
+      expect(result.success).toBe(true);
+      expect(axiosPost).toHaveBeenCalled();
+      expect(result.details.audio_ignored_reason).toContain(
+        "single video Reel",
+      );
+      for (const [, payload] of axiosPost.mock.calls) {
+        expect(payload).not.toHaveProperty("audio_configuration");
+      }
+      expect(platformConfig.audio_configuration).toBe(originalAudio);
     },
   );
+
+  test.each(["direct", "legacy"])(
+    "ignores audio on an unsupported connection: %s",
+    async (connection) => {
+      const account = makeAccount();
+      if (connection === "direct")
+        account.social_provider_metadata = { connection_type: "instagram" };
+      else account.access_token = "IG_legacy";
+      const result = await makeClient().post({
+        postId: "post_1",
+        account,
+        caption: "caption",
+        media: [makeVideoMedium("media_1")],
+        platformConfig: { audio_configuration: {} } as InstagramConfiguration,
+      });
+      expect(result.success).toBe(true);
+      expect(result.details.audio_ignored_reason).toContain("Facebook Login");
+      expect(axiosPost).toHaveBeenCalled();
+      for (const [url, payload] of axiosPost.mock.calls) {
+        expect(url).toStartWith("https://graph.instagram.com/");
+        expect(payload).not.toHaveProperty("audio_configuration");
+      }
+    },
+  );
+
+  test.each([
+    null,
+    {},
+    { audio_id: 123 },
+    { audio_id: "" },
+    { audio_id: "123", audio_volume: 101 },
+  ])("rejects malformed audio configuration %j", async (audio) => {
+    const result = await makeClient().post({
+      postId: "post_1",
+      account: makeAccount(),
+      caption: "caption",
+      media: [makeVideoMedium("media_1")],
+      platformConfig: { audio_configuration: audio } as InstagramConfiguration,
+    });
+    expect(result.success).toBe(false);
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
 });
 
 describe("InstagramPostClient AI content disclosure", () => {
@@ -403,7 +780,11 @@ describe("InstagramPostClient error detail propagation", () => {
 
   test("a carousel parent container failure (no retry loop) surfaces the platform error", async () => {
     carouselParentBehavior = () => {
-      throw makeGraphError({ status: 400, message: "Invalid parameter", code: 100 });
+      throw makeGraphError({
+        status: 400,
+        message: "Invalid parameter",
+        code: 100,
+      });
     };
 
     const result = await publishCarousel();
