@@ -95,6 +95,119 @@ export type Database = {
           },
         ]
       }
+      quickstart_x_publications: {
+        Row: {
+          account_id: string
+          created_at: string
+          final_text: string | null
+          has_link: boolean
+          id: number
+          operation_key: string
+          owner: string | null
+          post_id: string
+          provider_post_id: string | null
+          result: Json | null
+          state: string
+          team_id: string
+          updated_at: string
+          window_id: number
+        }
+        Insert: {
+          account_id: string
+          created_at?: string
+          final_text?: string | null
+          has_link: boolean
+          id?: never
+          operation_key: string
+          owner?: string | null
+          post_id: string
+          provider_post_id?: string | null
+          result?: Json | null
+          state: string
+          team_id: string
+          updated_at?: string
+          window_id: number
+        }
+        Update: {
+          account_id?: string
+          created_at?: string
+          final_text?: string | null
+          has_link?: boolean
+          id?: never
+          operation_key?: string
+          owner?: string | null
+          post_id?: string
+          provider_post_id?: string | null
+          result?: Json | null
+          state?: string
+          team_id?: string
+          updated_at?: string
+          window_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quickstart_x_publications_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "quickstart_x_publications_window_id_fkey"
+            columns: ["window_id"]
+            isOneToOne: false
+            referencedRelation: "quickstart_x_usage_windows"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      quickstart_x_usage_windows: {
+        Row: {
+          backfilled_at: string | null
+          end_at: string
+          enforcement_enabled: boolean
+          id: number
+          link_limit: number | null
+          start_at: string
+          subscription_id: string
+          synced_at: string
+          team_id: string
+          total_limit: number | null
+        }
+        Insert: {
+          backfilled_at?: string | null
+          end_at: string
+          enforcement_enabled?: boolean
+          id?: never
+          link_limit?: number | null
+          start_at: string
+          subscription_id: string
+          synced_at: string
+          team_id: string
+          total_limit?: number | null
+        }
+        Update: {
+          backfilled_at?: string | null
+          end_at?: string
+          enforcement_enabled?: boolean
+          id?: never
+          link_limit?: number | null
+          start_at?: string
+          subscription_id?: string
+          synced_at?: string
+          team_id?: string
+          total_limit?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "quickstart_x_usage_windows_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       social_post_configurations: {
         Row: {
           caption: string | null
@@ -1001,6 +1114,35 @@ export type Database = {
       }
     }
     Functions: {
+      delete_social_account: {
+        Args: { p_id: string; p_project_id: string }
+        Returns: {
+          caption: string
+          created_at: string
+          external_id: string
+          id: string
+          post_at: string
+          project_id: string
+          status: Database["public"]["Enums"]["social_post_status"]
+          updated_at: string
+        }[]
+      }
+      get_quickstart_x_usage: {
+        Args: { p_team_id: string }
+        Returns: {
+          backfilled_at: string
+          end_at: string
+          enforcement_enabled: boolean
+          link_limit: number
+          links_held: number
+          links_used: number
+          start_at: string
+          total_held: number
+          total_limit: number
+          total_used: number
+          window_id: number
+        }[]
+      }
       get_team_usage_windows_over_threshold: {
         Args: { threshold_percent: number }
         Returns: {
@@ -1042,6 +1184,50 @@ export type Database = {
       nanoid: {
         Args: { alphabet?: string; prefix: string; size?: number }
         Returns: string
+      }
+      record_historical_quickstart_x_publication: {
+        Args: {
+          p_account_id: string
+          p_final_text: string
+          p_has_link: boolean
+          p_post_id: string
+          p_provider_post_id: string
+          p_window_id: number
+        }
+        Returns: boolean
+      }
+      reserve_quickstart_x_publication: {
+        Args: {
+          p_account_id: string
+          p_enforce: boolean
+          p_final_text: string
+          p_has_link: boolean
+          p_owner: string
+          p_post_id: string
+        }
+        Returns: Json
+      }
+      sync_quickstart_x_window: {
+        Args: {
+          p_end_at: string
+          p_link_limit?: number
+          p_observed_at?: string
+          p_start_at: string
+          p_subscription_id: string
+          p_team_id: string
+          p_total_limit?: number
+        }
+        Returns: number
+      }
+      transition_quickstart_x_publication: {
+        Args: {
+          p_id: number
+          p_owner: string
+          p_provider_post_id?: string
+          p_result?: Json
+          p_state: string
+        }
+        Returns: undefined
       }
       user_has_post_access: { Args: { post_id: string }; Returns: boolean }
       user_has_post_result_access: {

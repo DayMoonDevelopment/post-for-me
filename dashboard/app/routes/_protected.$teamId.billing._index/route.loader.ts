@@ -15,8 +15,13 @@ import {
   findScheduleOfType,
 } from "~/lib/.server/subscription-schedules";
 import type Stripe from "stripe";
+import {
+  syncXEntitlements,
+  type QuickstartXUsage,
+} from "~/lib/.server/quickstart-x-entitlements";
 
-export const loader = withSupabase(async ({ supabase, params, request }) => {
+export const loader = withSupabase(async (context) => {
+  const { supabase, supabaseServiceRole, params, request } = context;
   const { teamId } = params;
 
   if (!teamId) {
@@ -60,6 +65,8 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
   let isLegacyPlan = false;
   let isNewPricingPlan = false;
   let cancelAt: number | null = null;
+  let xUsage: QuickstartXUsage | null = null;
+  let xUsageUnavailable = false;
 
   if (team.data.stripe_customer_id) {
     // Fetch the most recent subscription, but ignore statuses we can't update.
@@ -90,6 +97,28 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
       );
 
       cancelAt = subscription.cancel_at;
+
+      if (hasActiveSubscription) {
+        try {
+          // Team membership has already been checked by the authenticated team
+          // query above. Mutations require service-role; aggregate reads use RLS.
+          await syncXEntitlements(
+            supabaseServiceRole,
+            stripe,
+            teamId,
+            team.data.stripe_customer_id,
+          );
+          const { data, error } = await supabase.rpc("get_quickstart_x_usage", {
+            p_team_id: teamId,
+          });
+          if (error || !data?.length)
+            throw error ?? new Error("Missing X usage window");
+          xUsage = data[0];
+        } catch (error) {
+          xUsageUnavailable = true;
+          console.error("Could not verify Quickstart X billing usage", error);
+        }
+      }
 
       const schedules = await stripe.subscriptionSchedules.list({
         customer: team.data.stripe_customer_id,
@@ -135,6 +164,8 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
         isNewPricingPlan,
         cancelAt,
         pricingTiers: PRICING_TIERS,
+        xUsage,
+        xUsageUnavailable,
       };
     }
   }
@@ -163,6 +194,8 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
     isNewPricingPlan,
     cancelAt,
     pricingTiers: PRICING_TIERS,
+    xUsage,
+    xUsageUnavailable,
   };
 });
 
@@ -262,9 +295,7 @@ async function createCheckoutSessionUrl({
       customer: teamData.stripe_customer_id,
       allow_promotion_codes: true,
       mode: "subscription",
-      line_items: [
-        { price: product.default_price as string, quantity: 1 },
-      ],
+      line_items: [{ price: product.default_price as string, quantity: 1 }],
       metadata: sessionMetadata,
       subscription_data: { metadata: subscriptionMetadata },
       success_url: stripeSuccessUrl,
@@ -277,9 +308,7 @@ async function createCheckoutSessionUrl({
     customer_email: teamData.billing_email || undefined,
     allow_promotion_codes: true,
     mode: "subscription",
-    line_items: [
-      { price: product.default_price as string, quantity: 1 },
-    ],
+    line_items: [{ price: product.default_price as string, quantity: 1 }],
     client_reference_id: teamData.id,
     metadata: sessionMetadata,
     subscription_data: { metadata: subscriptionMetadata },

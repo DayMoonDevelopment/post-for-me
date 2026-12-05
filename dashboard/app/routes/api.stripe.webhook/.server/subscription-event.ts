@@ -3,6 +3,8 @@ import { stripe } from "~/lib/.server/stripe";
 
 import { trackSubscriptionLifecycle } from "./subscription-lifecycle-tracking";
 import { syncTeamUsageLimitOnUpgrade } from "./sync-usage-limit";
+import { syncXEntitlements } from "~/lib/.server/quickstart-x-entitlements";
+import { resolveTeam } from "./subscription-lifecycle-tracking";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Stripe } from "stripe";
@@ -18,7 +20,9 @@ export async function handleSubscriptionEvent(
   const subscription = event.data.object;
   const customerId = subscription.customer as string;
   // Retried events can contain a delinquent status from before payment recovery.
-  const currentSubscription = await stripe.subscriptions.retrieve(subscription.id);
+  const currentSubscription = await stripe.subscriptions.retrieve(
+    subscription.id,
+  );
   const isSubscriptionActive =
     currentSubscription.status === "active" ||
     currentSubscription.status === "trialing";
@@ -31,6 +35,15 @@ export async function handleSubscriptionEvent(
     },
     supabaseServiceRole,
   );
+
+  // Unlike analytics, entitlement synchronization must be retried on failure.
+  // Refresh from Stripe rather than applying possibly out-of-order event data.
+  if (isSubscriptionActive) {
+    const team = await resolveTeam(currentSubscription, supabaseServiceRole);
+    if (!team)
+      throw new Error("Cannot resolve team for X entitlement synchronization");
+    await syncXEntitlements(supabaseServiceRole, stripe, team.id, customerId);
+  }
 
   // Lifecycle analytics. Best-effort: never let a tracking failure break the
   // Unkey side effect above or the webhook response.

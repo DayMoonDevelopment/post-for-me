@@ -4,6 +4,12 @@ const updateAPIKeyAccessMock = vi.fn().mockResolvedValue(undefined);
 const trackSubscriptionLifecycleMock = vi.fn().mockResolvedValue(undefined);
 const syncTeamUsageLimitOnUpgradeMock = vi.fn().mockResolvedValue(undefined);
 const retrieveSubscriptionMock = vi.fn();
+const syncXEntitlementsMock = vi.fn().mockResolvedValue(undefined);
+const resolveTeamMock = vi.fn().mockResolvedValue({ id: "team_1" });
+
+vi.mock("~/lib/.server/quickstart-x-entitlements", () => ({
+  syncXEntitlements: (...args: unknown[]) => syncXEntitlementsMock(...args),
+}));
 
 vi.mock("~/lib/.server/stripe", () => ({
   stripe: {
@@ -18,6 +24,7 @@ vi.mock("~/lib/.server/update-api-key-access.request", () => ({
 }));
 
 vi.mock("./subscription-lifecycle-tracking", () => ({
+  resolveTeam: (...args: unknown[]) => resolveTeamMock(...args),
   trackSubscriptionLifecycle: (...args: unknown[]) =>
     trackSubscriptionLifecycleMock(...args),
 }));
@@ -53,13 +60,50 @@ beforeEach(() => {
   updateAPIKeyAccessMock.mockClear();
   trackSubscriptionLifecycleMock.mockClear();
   syncTeamUsageLimitOnUpgradeMock.mockClear();
+  syncXEntitlementsMock.mockReset().mockResolvedValue(undefined);
+  resolveTeamMock.mockReset().mockResolvedValue({ id: "team_1" });
 });
 
 describe("handleSubscriptionEvent", () => {
+  it("synchronizes current X entitlements on initialization and fails for retry on entitlement errors", async () => {
+    await handleSubscriptionEvent(
+      subscriptionEvent("customer.subscription.created"),
+      supabaseServiceRole,
+    );
+    expect(syncXEntitlementsMock).toHaveBeenCalledWith(
+      supabaseServiceRole,
+      expect.anything(),
+      "team_1",
+      "cus_1",
+    );
+    syncXEntitlementsMock.mockRejectedValueOnce(
+      new Error("X quota configuration unavailable"),
+    );
+    await expect(
+      handleSubscriptionEvent(
+        subscriptionEvent("customer.subscription.updated"),
+        supabaseServiceRole,
+      ),
+    ).rejects.toThrow("X quota configuration unavailable");
+  });
+
+  it("does not initialize an uncapped window for an inactive subscription", async () => {
+    retrieveSubscriptionMock.mockResolvedValueOnce({
+      id: "sub_1",
+      status: "canceled",
+    });
+    await handleSubscriptionEvent(
+      subscriptionEvent("customer.subscription.deleted"),
+      supabaseServiceRole,
+    );
+    expect(syncXEntitlementsMock).not.toHaveBeenCalled();
+  });
   it.each(["past_due", "unpaid", "canceled"])(
     "enables keys when a stale %s event is retried after recovery",
     async (status) => {
-      const event = subscriptionEvent("customer.subscription.updated", { status });
+      const event = subscriptionEvent("customer.subscription.updated", {
+        status,
+      });
 
       await handleSubscriptionEvent(event, supabaseServiceRole);
 
@@ -93,10 +137,15 @@ describe("handleSubscriptionEvent", () => {
   );
 
   it("enables keys when the current subscription is trialing", async () => {
-    retrieveSubscriptionMock.mockResolvedValue({ id: "sub_1", status: "trialing" });
+    retrieveSubscriptionMock.mockResolvedValue({
+      id: "sub_1",
+      status: "trialing",
+    });
 
     await handleSubscriptionEvent(
-      subscriptionEvent("customer.subscription.updated", { status: "past_due" }),
+      subscriptionEvent("customer.subscription.updated", {
+        status: "past_due",
+      }),
       supabaseServiceRole,
     );
 
@@ -110,10 +159,14 @@ describe("handleSubscriptionEvent", () => {
     const error = new Error("Stripe unavailable");
     retrieveSubscriptionMock.mockRejectedValueOnce(error);
 
-    await expect(handleSubscriptionEvent(
-      subscriptionEvent("customer.subscription.updated", { status: "past_due" }),
-      supabaseServiceRole,
-    )).rejects.toBe(error);
+    await expect(
+      handleSubscriptionEvent(
+        subscriptionEvent("customer.subscription.updated", {
+          status: "past_due",
+        }),
+        supabaseServiceRole,
+      ),
+    ).rejects.toBe(error);
 
     expect(updateAPIKeyAccessMock).not.toHaveBeenCalled();
     expect(trackSubscriptionLifecycleMock).not.toHaveBeenCalled();
