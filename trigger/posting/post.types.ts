@@ -175,6 +175,11 @@ export interface TikTokBusinessMusicSoundInfo {
 
 export interface TiktokBusinessConfiguration extends TiktokConfiguration {
   music_sound_info?: TikTokBusinessMusicSoundInfo;
+  /** Zero-based index in the final photo list; defaults to 0. Photos only. */
+  photo_cover_index?: number;
+  /** Explicit location tag for direct video/photo publishing, not drafts. */
+  location_id?: string;
+  location_name?: string;
 }
 
 export interface TwitterConfiguration {

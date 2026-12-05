@@ -243,6 +243,54 @@ export class TiktokConfigurationDto extends BaseConfigurationDto {
 export class TiktokBusinessConfigurationDto extends BaseConfigurationDto {
   @ApiProperty({
     description:
+      'TikTok Business only: zero-based cover index in the final photo list after media overrides and the existing 32-item limit/filtering. Photos only, including drafts. Must be an integer within that list.',
+    required: false,
+    default: 0,
+    minimum: 0,
+    type: 'integer',
+  })
+  photo_cover_index?: number;
+
+  @ApiProperty({
+    description:
+      'Explicit TikTok location tag ID for direct video or photo publishing to an owned account through TikTok Business login with existing video.publish access. Requires location_name. Not supported for drafts, mixed media, or regular TikTok. No location lookup permission is requested.',
+    required: false,
+  })
+  location_id?: string;
+
+  @ApiProperty({
+    description:
+      'TikTok location tag name, supplied together with location_id. Both must be non-empty strings. Direct TikTok Business video/photo posts only, not drafts.',
+    required: false,
+  })
+  location_name?: string;
+
+  @ApiProperty({
+    description:
+      'Flag content as AI generated. For photos, true enables the label; false or omission omits the TikTok field. Videos support true and false. Drafts ignore this setting.',
+    required: false,
+    default: false,
+  })
+  is_ai_generated?: boolean;
+
+  @ApiProperty({
+    description:
+      'Upload a TikTok Business draft for completion in the TikTok app using existing video.upload access. Video drafts ignore other post_info settings; photo drafts retain title and caption. Location tags are not supported on drafts.',
+    required: false,
+    default: false,
+  })
+  is_draft?: boolean;
+
+  @ApiProperty({
+    description:
+      'Automatically add music to photo posts (default true). Explicit music_sound_info disables this. Ignored for video posts and drafts.',
+    required: false,
+    default: true,
+  })
+  auto_add_music?: boolean;
+
+  @ApiProperty({
+    description:
       'Selected music for a TikTok Business video or photo post. Mapped to post_info.music_sound_info. Videos use a song_clip_id with music_sound_volume defaulting to 50; photos use the commercial music library track ID only. Audio is ignored for drafts or unsupported media. Not supported for regular TikTok.',
     type: TikTokBusinessMusicSoundInfoDto,
     required: false,
@@ -258,7 +306,7 @@ export class TiktokBusinessConfigurationDto extends BaseConfigurationDto {
 
   @ApiProperty({
     description:
-      'Sets the privacy status for TikTok (public, private, followers, friends)',
+      'Sets photo privacy (public, private, followers, friends), subject to account settings. The TikTok Business video endpoint publishes public videos only; non-public privacy_status is rejected for direct videos, not a private-video publishing option. Drafts are completed in the app.',
     enum: TiktokPrivacyStatus,
     nullable: true,
     required: false,
@@ -681,6 +729,29 @@ export class PlatformConfigurationsDto {
 
 export class AccountConfigurationDetailsDto {
   @ApiProperty({
+    description:
+      'TikTok Business photo cover override: zero-based integer within the final photo list after account media overrides and the 32-item limit/filtering. Photos only, including drafts. Defaults to 0.',
+    required: false,
+    minimum: 0,
+    type: 'integer',
+  })
+  photo_cover_index?: number;
+
+  @ApiProperty({
+    description:
+      'TikTok Business location ID override. Direct single-video or photo posts on an owned account via Business login with existing video.publish access only; not drafts, mixed media, or regular TikTok. Requires a non-empty effective location_name. No lookup permission is requested.',
+    required: false,
+  })
+  location_id?: string;
+
+  @ApiProperty({
+    description:
+      'TikTok Business location name override. Requires a non-empty effective location_id; not supported on drafts. Account configuration is shallow-merged over platform configuration; scalar fields override individually and nested objects are replaced whole.',
+    required: false,
+  })
+  location_name?: string;
+
+  @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
     nullable: false,
@@ -764,7 +835,7 @@ export class AccountConfigurationDetailsDto {
 
   @ApiProperty({
     description:
-      'Sets the privacy status for TikTok (public, private, followers, friends), or YouTube (private, public, unlisted)',
+      'Sets the privacy status for TikTok (public, private, followers, friends), or YouTube (private, public, unlisted). TikTok Business privacy applies to photos only; direct videos are public-only and reject non-public values.',
     nullable: true,
     required: false,
     enum: ['public', 'private', 'unlisted', 'followers', 'friends'],
