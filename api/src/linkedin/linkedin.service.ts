@@ -100,7 +100,7 @@ export class LinkedInService implements SocialPlatformService {
       );
     }
 
-    this.apiVersion = configuredVersion || legacyVersion || '202601';
+    this.apiVersion = configuredVersion || legacyVersion || '202611';
   }
 
   private getRestHeaders(accessToken: string): Record<string, string> {

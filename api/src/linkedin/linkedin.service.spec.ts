@@ -23,6 +23,22 @@ function makeService() {
   );
 }
 
+describe('LinkedIn API version', () => {
+  it('defaults to the supported November 2026 version', () => {
+    expect(makeService().apiVersion).toBe('202611');
+  });
+  it('preserves an explicitly configured version', () => {
+    const service = new LinkedInService(
+      {} as SupabaseService,
+      {
+        get: (key: string) =>
+          key === 'LINKEDIN_API_VERSION' ? '202610' : undefined,
+      } as ConfigService,
+    );
+    expect(service.apiVersion).toBe('202610');
+  });
+});
+
 function mockPage(length: number, paging: Record<string, unknown>) {
   const elements = Array.from({ length }, (_, i) => ({
     id: `urn:li:share:${i}`,
