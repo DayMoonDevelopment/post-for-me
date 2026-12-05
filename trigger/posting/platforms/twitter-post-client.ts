@@ -8,6 +8,8 @@ import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
+import type { reserveXPublication } from "../../usage/quickstart-x-publication";
+import { XQuotaError } from "../../usage/quickstart-x-publication";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -73,14 +75,29 @@ export function getAllowedCaption(
   };
 }
 
+export function classifyXContent(caption: string, premium: boolean) {
+  const { allowedCaption, trimmed } = getAllowedCaption(
+    caption,
+    premium ? 2200 : 280,
+  );
+  const text = allowedCaption || " ";
+  return { text, trimmed, hasLink: twitterText.extractUrls(text).length > 0 };
+}
+
 export class TwitterPostClient extends PostClient {
   #IMAGE_LIMIT = 4;
-  #PREMIUM_CHARACTER_LIMIT = 2200;
-  #CHARACTER_LIMIT = 280;
   #appKey;
   #appSecret;
 
-  constructor(appCredentials: PlatformAppCredentials) {
+  constructor(
+    appCredentials: PlatformAppCredentials,
+    private reserve?: (
+      postId: string,
+      accountId: string,
+      text: string,
+      hasLink: boolean,
+    ) => ReturnType<typeof reserveXPublication>,
+  ) {
     super(appCredentials);
 
     this.#appKey = appCredentials.app_id;
@@ -132,18 +149,33 @@ export class TwitterPostClient extends PostClient {
     media: PostMedia[];
     platformConfig: TwitterConfiguration;
   }) {
+    let reservation: Awaited<ReturnType<typeof reserveXPublication>> = null;
+    let submitted = false;
     try {
+      const { text, trimmed, hasLink } = classifyXContent(
+        caption,
+        !!account.social_provider_metadata?.has_platform_premium,
+      );
+      // Reserve before any X media upload. Text is exactly the string sent below.
+      reservation =
+        (await this.reserve?.(postId, account.id, text, hasLink)) ?? null;
+      if (reservation && "replay" in reservation) {
+        return {
+          ...reservation.replay,
+          details: { ...reservation.replay.details, x_quota_replay: true },
+        };
+      }
       const isOAuth2 =
         account.social_provider_metadata?.connection_type === "oauth2";
 
       const twitterClient = isOAuth2
         ? new TwitterApi(account.access_token)
-        : (new TwitterApi({
+        : new TwitterApi({
             appKey: this.#appKey,
             appSecret: this.#appSecret,
             accessToken: account.access_token,
             accessSecret: account.refresh_token,
-          } as TwitterApiTokens));
+          } as TwitterApiTokens);
 
       const mediaIds = await this.#processMedia({
         twitterClient,
@@ -152,17 +184,8 @@ export class TwitterPostClient extends PostClient {
         account,
       });
 
-      const characterLimit = account.social_provider_metadata?.has_platform_premium
-        ? this.#PREMIUM_CHARACTER_LIMIT
-        : this.#CHARACTER_LIMIT;
-
-      const { allowedCaption, trimmed } = getAllowedCaption(
-        caption,
-        characterLimit,
-      );
-
       const postPayload: SendTweetV2Params = {
-        text: allowedCaption || " ",
+        text,
       };
 
       if (typeof platformConfig?.made_with_ai === "boolean") {
@@ -212,13 +235,16 @@ export class TwitterPostClient extends PostClient {
         postRequest: postPayload,
       });
 
+      if (reservation && "transition" in reservation)
+        await reservation.transition("submitting");
+      submitted = true;
       const tweet = await twitterClient.v2.tweet(postPayload);
 
       this.responses.push({
         postResponse: tweet,
       });
 
-      return {
+      const result = {
         success: true,
         post_id: postId,
         provider_connection_id: account.id,
@@ -226,11 +252,35 @@ export class TwitterPostClient extends PostClient {
         provider_post_url: `https://twitter.com/user/status/${tweet.data.id}`,
         details: {
           trimmed,
+          quota_recording_pending: false,
           requests: this.requests,
           responses: this.responses,
         },
       };
+      if (reservation && "transition" in reservation) {
+        try {
+          await reservation.transition("consumed", result);
+        } catch {
+          // Never turn a known success into a failure or release its hold. The
+          // saved success/provider ID allows the backfill to reconcile it later.
+          result.details["quota_recording_pending"] = true;
+        }
+      }
+      return result;
     } catch (error) {
+      if (reservation && "transition" in reservation) {
+        const definitive =
+          !submitted ||
+          (typeof error.code === "number" &&
+            error.code >= 400 &&
+            error.code < 500 &&
+            error.code !== 408);
+        try {
+          await reservation.transition(definitive ? "released" : "ambiguous");
+        } catch {
+          /* Retain the durable hold when the database cannot confirm release. */
+        }
+      }
       console.error(
         `Error posting to Twitter for account ${account.id} :`,
         error.message,
@@ -248,6 +298,17 @@ export class TwitterPostClient extends PostClient {
         error_message: `Failed to post to Twitter: ${error.message}`,
         details: {
           error,
+          ...(error instanceof XQuotaError
+            ? { x_quota: error.details }
+            : this.reserve
+              ? {
+                  x_quota: {
+                    code: submitted
+                      ? "publication_pending_reconciliation"
+                      : "quota_or_publication_failure",
+                  },
+                }
+              : {}),
           requests: this.requests,
           responses: this.responses,
         },
@@ -280,8 +341,12 @@ export class TwitterPostClient extends PostClient {
         // Metadata is best-effort; don't prevent publishing uploaded media.
         console.warn("Failed to set X media alt text; continuing without it", {
           mediaId,
-          statusCode: error instanceof Error && "code" in error
-            && typeof error.code === "number" ? error.code : undefined,
+          statusCode:
+            error instanceof Error &&
+            "code" in error &&
+            typeof error.code === "number"
+              ? error.code
+              : undefined,
         });
       }
     };
@@ -336,8 +401,13 @@ export class TwitterPostClient extends PostClient {
     );
     if (!result.ok) {
       const error = result.error;
-      const message = error && typeof error === "object" && "message" in error
-        && typeof error.message === "string" ? error.message : undefined;
+      const message =
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : undefined;
       throw new Error(message || "Failed to upload Twitter media", {
         cause: error,
       });

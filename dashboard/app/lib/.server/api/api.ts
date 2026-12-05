@@ -75,7 +75,7 @@ async function getTemporaryApiKey(
       });
 
       if (subscriptions.data.length > 0) {
-        const planInfo = getSubscriptionPlanInfo(subscriptions.data[0]);
+        const planInfo = await getSubscriptionPlanInfo(subscriptions.data[0]);
         if (planInfo.productId) {
           planMetadata.plan_product_id = planInfo.productId;
         }

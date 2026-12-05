@@ -133,7 +133,11 @@ if (!process.env.PFM_PLATFORM_STORAGE_TEST_CHILD) {
       input.account.provider = "tiktok";
       expect((await run(input)).success).toBe(true);
       expect(from.mock.calls.some(([table]) => table === "projects")).toBe(false);
-      expect(constructed).toHaveBeenCalledWith(platform === "x" ? "twitter" : platform, credentials);
+      if (platform === "x") {
+        expect(constructed).toHaveBeenCalledWith("twitter", credentials, expect.any(Function));
+      } else {
+        expect(constructed).toHaveBeenCalledWith(platform, credentials);
+      }
       expect(post).toHaveBeenCalledTimes(1);
     });
   }

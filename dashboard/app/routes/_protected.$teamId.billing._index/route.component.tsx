@@ -21,6 +21,7 @@ import {
 
 import { AddonConfirmationDialog } from "./_addon-confirmation-dialog";
 import { UpgradeConfirmationDialog } from "./_upgrade-confirmation-dialog";
+import { QuickstartXUsage } from "./_quickstart-x-usage";
 
 import type { loader } from "./route.loader";
 
@@ -38,6 +39,8 @@ export function Component() {
     isLegacyPlan,
     cancelAt,
     pricingTiers,
+    xUsage,
+    xUsageUnavailable,
   } = useLoaderData<typeof loader>();
 
   const [showAddonDialog, setShowAddonDialog] = useState(false);
@@ -54,6 +57,10 @@ export function Component() {
           Manage your subscription and billing settings for {team.name}
         </p>
       </div>
+
+      {hasActiveSubscription ? (
+        <QuickstartXUsage usage={xUsage} unavailable={xUsageUnavailable} />
+      ) : null}
 
       {/* Show subscription details if a manageable subscription exists */}
       {hasSubscription ? (

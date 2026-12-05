@@ -24,6 +24,7 @@ import Stripe from "stripe";
 import { Database } from "../supabase.types";
 import { extractPlatformError } from "./platform-error";
 import { resolveMediaProcessingBackend } from "../media/media-processing-backend";
+import { reserveXPublication } from "../usage/quickstart-x-publication";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -44,7 +45,18 @@ const createPostClient = ({
 }): PostClient => {
   switch (platformName) {
     case "x":
-      return new TwitterPostClient(appCredentials);
+      return new TwitterPostClient(
+        appCredentials,
+        (postId, accountId, text, hasLink) =>
+          reserveXPublication(
+            supabaseClient,
+            stripe,
+            postId,
+            accountId,
+            text,
+            hasLink,
+          ),
+      );
     case "instagram":
       return new InstagramPostClient(appCredentials);
     case "facebook":
@@ -240,12 +252,15 @@ export const postToPlatform = task({
       const unsupportedMedia = media.filter(
         (m) => !postClient.supportedMediaTypes.includes(m.type),
       );
-      const supportedMedia = media.filter((m) =>
-        postClient.supportedMediaTypes.includes(m.type),
-      ).map((medium) => ({
-        ...medium,
-        mediaProcessingBackend: resolveMediaProcessingBackend(postId, medium.mediaProcessingBackend),
-      }));
+      const supportedMedia = media
+        .filter((m) => postClient.supportedMediaTypes.includes(m.type))
+        .map((medium) => ({
+          ...medium,
+          mediaProcessingBackend: resolveMediaProcessingBackend(
+            postId,
+            medium.mediaProcessingBackend,
+          ),
+        }));
 
       if (unsupportedMedia.length > 0) {
         const unsupportedTypes = [
@@ -309,7 +324,7 @@ export const postToPlatform = task({
         platformConfig,
       });
 
-      if (postResult.success) {
+      if (postResult.success && !postResult.details?.x_quota_replay) {
         try {
           logger.info("Increasing stripe meter", {
             meter: STRIPE_METER_EVENT,
@@ -348,9 +363,23 @@ export const postToPlatform = task({
       }
     }
 
-    await addTagsBestEffort(`result_${postResult.success ? "success" : "error"}`);
+    await addTagsBestEffort(
+      `result_${postResult.success ? "success" : "error"}`,
+    );
 
     logger.info("Saving Post Result", { postResult });
+    if (postResult.success && postResult.details?.x_quota_replay) {
+      const { data: existing, error } = await supabaseClient
+        .from("social_post_results")
+        .select("id")
+        .eq("post_id", postId)
+        .eq("provider_connection_id", account.id)
+        .eq("provider_post_id", postResult.provider_post_id!)
+        .eq("success", true)
+        .limit(1);
+      if (error) throw error;
+      if (existing?.length) return postResult;
+    }
     const { data: insertedPostResult, error: insertResultError } =
       await supabaseClient
         .from("social_post_results")

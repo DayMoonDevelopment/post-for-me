@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { logger, task } from "@trigger.dev/sdk";
 import Stripe from "stripe";
 import { Database } from "../supabase.types";
+import { resolveProductLimits } from "./product-limits";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -30,18 +31,12 @@ const getSubscriptionItemProduct = async (
   return retrievedProduct;
 };
 
-const getSocialPostLimit = async (
-  item: Stripe.SubscriptionItem,
-): Promise<number> => {
+const getSocialPostLimit = async (item: Stripe.SubscriptionItem) => {
   const product = await getSubscriptionItemProduct(item);
-  const limitValue = product.metadata.social_post_limit;
-  const limit = Number(limitValue);
-
-  if (!limitValue || !Number.isFinite(limit) || limit <= 0) {
-    throw new Error("Missing or invalid social_post_limit product metadata");
-  }
-
-  return limit;
+  const plan = await resolveProductLimits(supabaseClient, product.metadata);
+  if (plan.post_limit === null)
+    throw new Error("Plan has no general post allowance");
+  return { limit: plan.post_limit, limitId: plan.id };
 };
 
 export const incrementTeamUsage = task({
@@ -63,13 +58,19 @@ export const incrementTeamUsage = task({
       throw new Error("No active subscription found");
     }
 
-    const subscriptionItem = subscription.items.data[0];
+    const subscriptionItem = subscription.items.data.find(
+      (item) =>
+        (typeof item.price.product === "string"
+          ? item.price.product
+          : item.price.product.id) !==
+        process.env.STRIPE_CREDS_ADDON_PRODUCT_ID,
+    );
 
     if (!subscriptionItem) {
       throw new Error("No subscription items found");
     }
 
-    const limit = await getSocialPostLimit(subscriptionItem);
+    const { limit, limitId } = await getSocialPostLimit(subscriptionItem);
 
     const startAt = new Date(
       subscriptionItem.current_period_start * 1000,
@@ -79,10 +80,10 @@ export const incrementTeamUsage = task({
     ).toISOString();
 
     const { data: count, error } = await supabaseClient.rpc(
-      "increment_team_usage",
+      "increment_team_usage_from_limit",
       {
         p_team_id: team_id,
-        p_limit: limit,
+        p_limit_id: limitId,
         p_start_at: startAt,
         p_end_at: endAt,
       },

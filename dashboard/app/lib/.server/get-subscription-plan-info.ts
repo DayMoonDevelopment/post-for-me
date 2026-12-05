@@ -1,10 +1,9 @@
 import type Stripe from "stripe";
 import {
   STRIPE_API_PRODUCT_ID,
-  PRICING_TIERS,
-  ENTERPRISE_TIERS,
   NEW_PRICING_TIER_PRODUCT_IDS,
 } from "./stripe.constants";
+import { getPricingTier } from "./pricing-catalog";
 
 export type PlanInfo = {
   isLegacy: boolean;
@@ -19,9 +18,9 @@ export type PlanInfo = {
 /**
  * Extract plan information from a Stripe subscription
  */
-export function getSubscriptionPlanInfo(
+export async function getSubscriptionPlanInfo(
   subscription: Stripe.Subscription | null,
-): PlanInfo {
+): Promise<PlanInfo> {
   if (!subscription) {
     return {
       isLegacy: false,
@@ -36,11 +35,12 @@ export function getSubscriptionPlanInfo(
 
   // Check if subscription has any new pricing tier products
   for (const item of subscription.items.data) {
-    const productId = item.price.product as string;
+    const productId =
+      typeof item.price.product === "string"
+        ? item.price.product
+        : item.price.product.id;
     if (NEW_PRICING_TIER_PRODUCT_IDS.includes(productId)) {
-      const tier = [...PRICING_TIERS, ...ENTERPRISE_TIERS].find(
-        (t) => t.productId === productId,
-      );
+      const tier = await getPricingTier(productId);
       if (tier) {
         return {
           isLegacy: false,
@@ -57,7 +57,10 @@ export function getSubscriptionPlanInfo(
 
   // Check if subscription has legacy product
   const hasLegacyProduct = subscription.items.data.some(
-    (item) => item.price.product === STRIPE_API_PRODUCT_ID,
+    (item) =>
+      (typeof item.price.product === "string"
+        ? item.price.product
+        : item.price.product.id) === STRIPE_API_PRODUCT_ID,
   );
 
   if (hasLegacyProduct) {
