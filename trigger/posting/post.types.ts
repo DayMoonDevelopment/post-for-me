@@ -178,6 +178,10 @@ export interface TiktokBusinessConfiguration extends TiktokConfiguration {
 }
 
 export interface TwitterConfiguration {
+  geo?: { place_id: string };
+  exclude_reply_user_ids?: string[];
+  tagged_user_ids?: string[];
+  edit_options?: { previous_post_id: string };
   made_with_ai?: boolean;
   paid_partnership?: boolean;
   caption?: string;

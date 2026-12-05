@@ -8,6 +8,7 @@ import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
+import { validateTwitterPublishingControls } from "./twitter-publishing-controls";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -133,6 +134,7 @@ export class TwitterPostClient extends PostClient {
     platformConfig: TwitterConfiguration;
   }) {
     try {
+      validateTwitterPublishingControls(platformConfig ?? {}, media);
       const isOAuth2 =
         account.social_provider_metadata?.connection_type === "oauth2";
 
@@ -165,6 +167,15 @@ export class TwitterPostClient extends PostClient {
         text: allowedCaption || " ",
       };
 
+      if (platformConfig?.geo !== undefined) {
+        postPayload.geo = { place_id: platformConfig.geo.place_id };
+      }
+      if (platformConfig?.edit_options !== undefined) {
+        postPayload.edit_options = {
+          previous_post_id: platformConfig.edit_options.previous_post_id,
+        };
+      }
+
       if (typeof platformConfig?.made_with_ai === "boolean") {
         postPayload.made_with_ai = platformConfig.made_with_ai;
       }
@@ -175,6 +186,9 @@ export class TwitterPostClient extends PostClient {
 
       if (mediaIds?.length > 0) {
         postPayload.media = {
+          ...(platformConfig?.tagged_user_ids !== undefined
+            ? { tagged_user_ids: [...platformConfig.tagged_user_ids] }
+            : {}),
           media_ids: mediaIds as
             | [string]
             | [string, string]
@@ -186,7 +200,7 @@ export class TwitterPostClient extends PostClient {
       if (platformConfig?.poll) {
         postPayload.poll = {
           ...platformConfig.poll,
-          options: platformConfig.poll.options.splice(0, 4),
+          options: platformConfig.poll.options.slice(0, 4),
         };
       }
 
@@ -205,6 +219,9 @@ export class TwitterPostClient extends PostClient {
       if (platformConfig?.reply_to_tweet_id) {
         postPayload.reply = {
           in_reply_to_tweet_id: platformConfig.reply_to_tweet_id,
+          ...(platformConfig.exclude_reply_user_ids !== undefined
+            ? { exclude_reply_user_ids: [...platformConfig.exclude_reply_user_ids] }
+            : {}),
         };
       }
 

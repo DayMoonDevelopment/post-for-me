@@ -1,5 +1,17 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import { ApiProperty, IntersectionType } from '@nestjs/swagger';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsEnum,
+  IsNotEmpty,
+  IsObject,
+  IsOptional,
+  IsString,
+  Matches,
+  ValidateIf,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
 import { TikTokBusinessMusicSoundInfoDto } from '../../tiktok-business/dto/tiktok-business-music-sound-info.dto';
@@ -309,7 +321,81 @@ export class TiktokBusinessConfigurationDto extends BaseConfigurationDto {
   disclose_branded_content?: boolean;
 }
 
-export class TwitterConfigurationDto extends BaseConfigurationDto {
+export class TwitterGeoDto {
+  @ApiProperty({
+    description:
+      'Existing X place ID. Requires geo enabled on the posting account. No place lookup is performed.',
+  })
+  @IsString()
+  @Matches(/\S/)
+  place_id: string;
+}
+
+export class TwitterEditOptionsDto {
+  @ApiProperty({
+    description:
+      'ID of your own recent, edit-eligible X post. Requires X Premium. X enforces the edit window and remaining edits (up to five). Polls, promoted, community, collaborative and scheduled posts and replies to others are not editable. Each edit returns a new post ID. Failures never fall back to creating an unrelated post.',
+  })
+  @IsString()
+  @IsNotEmpty()
+  @Matches(/^[0-9]{1,19}$/)
+  previous_post_id: string;
+}
+
+export class TwitterPublishingControlsDto {
+  @ApiProperty({
+    description:
+      'X place tagging. Supported with OAuth 1.0a and OAuth 2.0 user login under existing write permissions. Account overrides replace this entire object; omitted values preserve existing behavior.',
+    type: TwitterGeoDto,
+    required: false,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => TwitterGeoDto)
+  geo?: TwitterGeoDto;
+
+  @ApiProperty({
+    description:
+      'X user IDs to exclude from a reply thread. Requires reply_to_tweet_id. An empty array excludes no users. Account overrides replace the array.',
+    type: [String],
+    required: false,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @Matches(/^[0-9]{1,19}$/, { each: true })
+  exclude_reply_user_ids?: string[];
+
+  @ApiProperty({
+    description:
+      'Up to 10 X user IDs to tag in attached photos; maps to media.tagged_user_ids. Requires 1-4 photos, no video/GIF, poll or quote. Tagged users must allow photo tagging; X may suppress tags based on their privacy settings. An empty array adds no tags. Account overrides replace the array.',
+    type: [String],
+    maxItems: 10,
+    required: false,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsArray()
+  @ArrayMaxSize(10)
+  @Matches(/^[0-9]{1,19}$/, { each: true })
+  tagged_user_ids?: string[];
+
+  @ApiProperty({
+    description:
+      'Edit instead of create using existing post-write permissions, with OAuth 1.0a or OAuth 2.0 user login. X validates ownership, Premium status and post eligibility. Account overrides replace this entire object. Omit for normal publishing.',
+    type: TwitterEditOptionsDto,
+    required: false,
+  })
+  @ValidateIf((_object, value) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => TwitterEditOptionsDto)
+  edit_options?: TwitterEditOptionsDto;
+}
+
+export class TwitterConfigurationDto extends IntersectionType(
+  BaseConfigurationDto,
+  TwitterPublishingControlsDto,
+) {
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
@@ -679,7 +765,7 @@ export class PlatformConfigurationsDto {
 }
 //
 
-export class AccountConfigurationDetailsDto {
+export class AccountConfigurationDetailsDto extends TwitterPublishingControlsDto {
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
