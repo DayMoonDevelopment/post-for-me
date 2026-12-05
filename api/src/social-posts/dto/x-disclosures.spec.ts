@@ -1,5 +1,5 @@
 import 'reflect-metadata';
-import { plainToInstance } from 'class-transformer';
+import { plainToInstance, type ClassConstructor } from 'class-transformer';
 import { validate } from 'class-validator';
 import { describe, expect, it } from 'vitest';
 import {
@@ -7,7 +7,12 @@ import {
   TwitterConfigurationDto,
 } from './post-configurations.dto';
 
-for (const dto of [TwitterConfigurationDto, AccountConfigurationDetailsDto]) {
+for (const dto of [
+  TwitterConfigurationDto,
+  AccountConfigurationDetailsDto,
+] as ClassConstructor<
+  TwitterConfigurationDto | AccountConfigurationDetailsDto
+>[]) {
   describe(`${dto.name} X disclosures`, () => {
     for (const field of ['made_with_ai', 'paid_partnership'] as const) {
       it.each([true, false, undefined])(

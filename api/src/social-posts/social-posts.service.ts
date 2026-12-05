@@ -923,33 +923,23 @@ export class SocialPostsService {
     data.social_post_configurations
       .filter((config) => config.provider)
       .map((config) => {
-        platformConfigurations[
-          config.provider! as
-            | 'facebook'
-            | 'instagram'
-            | 'x'
-            | 'tiktok'
-            | 'youtube'
-            | 'pinterest'
-            | 'linkedin'
-            | 'bluesky'
-            | 'threads'
-            | 'tiktok_business'
-        ] = {
-          caption: config.caption,
-          media: data.social_post_media
-            .filter((media) => media.provider === config.provider)
-            .map((media) => ({
-              url: media.url,
-              thumbnail_url: media.thumbnail_url,
-              thumbnail_timestamp_ms: media.thumbnail_timestamp_ms,
-              alt_text: media.alt_text,
-              tags: media.tags as any[],
-              skip_processing: media.skip_processing,
-              index: media.index,
-            })),
-          ...(config.provider_data as PlatformConfiguration),
-        };
+        Object.assign(platformConfigurations, {
+          [config.provider!]: {
+            caption: config.caption,
+            media: data.social_post_media
+              .filter((media) => media.provider === config.provider)
+              .map((media) => ({
+                url: media.url,
+                thumbnail_url: media.thumbnail_url,
+                thumbnail_timestamp_ms: media.thumbnail_timestamp_ms,
+                alt_text: media.alt_text,
+                tags: media.tags as any[],
+                skip_processing: media.skip_processing,
+                index: media.index,
+              })),
+            ...(config.provider_data as PlatformConfiguration),
+          },
+        });
       });
 
     const socialAccounts = data.social_post_provider_connections.map(

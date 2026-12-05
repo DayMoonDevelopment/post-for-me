@@ -234,6 +234,19 @@ export interface LinkedinConfiguration {
   title?: string;
   media?: PostMedia[];
   reshare_post_id?: string;
+  visibility?: "PUBLIC" | "CONNECTIONS";
+  is_reshare_disabled_by_author?: boolean;
+  poll?: {
+    question: string;
+    options: string[];
+    duration: "ONE_DAY" | "THREE_DAYS" | "SEVEN_DAYS" | "FOURTEEN_DAYS";
+  };
+  article?: {
+    url: string;
+    title?: string;
+    description?: string;
+    thumbnail_url?: string;
+  };
 }
 
 export interface BlueskyConfiguration {

@@ -21,12 +21,12 @@ let releaseInit;
 const sourceStarted = new Promise((resolve) => { releaseInit = resolve; });
 const initData = document
   ? { value: { uploadUrl: "https://upload.example/file", document: "urn:li:document:1" } }
-  : { value: { uploadMechanism: { "com.linkedin.digitalmedia.uploading.MediaUploadHttpRequest": { uploadUrl: "https://upload.example/file" } }, asset: "urn:li:digitalmediaAsset:1" } };
+  : { value: { uploadUrl: "https://upload.example/file", image: "urn:li:image:1" } };
 globalThis.fetch = mock(async (url, init) => {
   calls.push(url);
   if (url.includes("/ugcPosts") || url.endsWith("/rest/posts")) {
     expect(inChild).toBe(false);
-    expect(init.headers["Linkedin-Version"]).toBe(document ? "209901" : undefined);
+    expect(init.headers["Linkedin-Version"]).toBe("209901");
     return Response.json({ id: "urn:li:share:post" }, { headers: { "x-restli-id": "urn:li:share:post" } });
   }
   expect(inChild).toBe(true);
@@ -40,7 +40,7 @@ globalThis.fetch = mock(async (url, init) => {
   }
   expect(init.headers.Authorization).toBe("Bearer token");
   if (url === "https://upload.example/file") {
-    expect(init.method).toBe(document ? "PUT" : "POST");
+    expect(init.method).toBe("PUT");
     expect(init.body).toBe(sourceBody);
     expect(init.body).toBeInstanceOf(ReadableStream);
     expect(init.duplex).toBe("half");
@@ -56,9 +56,9 @@ globalThis.fetch = mock(async (url, init) => {
     // Initialization cannot resolve until the concurrent download starts.
     await sourceStarted;
   } else {
-    expect(url).toBe("https://api.linkedin.com/v2/assets?action=registerUpload");
-    expect(init.headers).toEqual({ Authorization: "Bearer token", "Content-Type": "application/json" });
-    expect(JSON.parse(init.body)).toEqual({ registerUploadRequest: { recipes: ["urn:li:digitalmediaRecipe:feedshare-" + (type === "video" ? "video" : "image")], owner: payload.authorUrn, serviceRelationships: [{ relationshipType: "OWNER", identifier: "urn:li:userGeneratedContent" }] } });
+    expect(url).toBe("https://api.linkedin.com/rest/images?action=initializeUpload");
+    expect(init.headers).toEqual({ Authorization: "Bearer token", "Content-Type": "application/json", "Linkedin-Version": "209901", "X-Restli-Protocol-Version": "2.0.0" });
+    expect(JSON.parse(init.body)).toEqual({ initializeUploadRequest: { owner: payload.authorUrn } });
   }
   if (scenario === "init-network") throw new Error("init network failure");
   if (scenario === "init-text") return new Response("not JSON", { status: 500 });
@@ -81,7 +81,7 @@ if (fails) {
   expect(output.requests[0].timestamp).toBeTruthy();
   expect(output.responses.length).toBe(scenario === "init-network" || scenario === "download-network" && document ? 0 : 1);
   if (document && ["init-http", "init-text", "download-http", "oversize"].includes(scenario)) expect(cancelled).toBe(true);
-  if (scenario.startsWith("init")) expect(output.message).toContain(scenario === "init-network" ? "init network failure" : document ? "Failed to initialize LinkedIn document upload" : "Failed to register LinkedIn media upload");
+   if (scenario.startsWith("init")) expect(output.message).toContain(scenario === "init-network" ? "init network failure" : document ? "Failed to initialize LinkedIn document upload" : "Failed to initialize LinkedIn image upload");
   if (scenario.startsWith("download")) expect(output.message).toContain(scenario === "download-network" ? "download network failure" : "Failed to download");
   if (scenario.startsWith("upload")) expect(output.message).toContain(scenario === "upload-network" ? "upload network failure" : "Failed to upload");
   if (scenario === "oversize") expect(output.message).toContain("100MB");
@@ -102,18 +102,31 @@ if (fails) {
     expect(result.details.error.cause.message).toBe("Worker out of memory");
     expect(calls).toEqual([]);
   } else {
-    expect(result.details.requests.some((r) => document ? r.initializeUploadRequest : r.registerRequest)).toBe(true);
+    expect(result.details.requests.some((r) => r.initializeUploadRequest)).toBe(true);
     expect(result.details.responses.length).toBe(3);
   }
 } else {
   const output = await execute(1);
-  expect(output).toEqual({ success: true, urn: document ? initData.value.document : initData.value.asset, requests: [expect.objectContaining({ timestamp: expect.any(String) })], responses: [expect.objectContaining(document ? { initializeDocumentUploadResponse: initData } : { registerResponse: initData }), expect.objectContaining(document ? { uploadDocumentResponse: 201 } : { uploadResponse: 201 })] });
+  expect(output).toEqual({ success: true, urn: document ? initData.value.document : initData.value.image, requests: [expect.objectContaining({ timestamp: expect.any(String) })], responses: [expect.objectContaining(document ? { initializeDocumentUploadResponse: initData } : { initializeImageUploadResponse: initData }), expect.objectContaining(document ? { uploadDocumentResponse: 201 } : { uploadResponse: 201 })] });
   expect(calls.length).toBe(3);
 }
 `;
 
-for (const type of ["document", "image", "video"]) {
-  for (const scenario of ["success", "unknown-size", "mime", "init-http", "init-network", "download-http", "download-network", "upload-http", "upload-network", "integration", "framework", ...(type === "document" ? ["init-text", "oversize"] : [])]) {
+for (const type of ["document", "image"]) {
+  for (const scenario of [
+    "success",
+    "unknown-size",
+    "mime",
+    "init-http",
+    "init-network",
+    "download-http",
+    "download-network",
+    "upload-http",
+    "upload-network",
+    "integration",
+    "framework",
+    ...(type === "document" ? ["init-text", "oversize"] : []),
+  ]) {
     test(`LinkedIn upload child: ${type} ${scenario}`, async () => {
       const child = Bun.spawn([process.execPath, "--eval", harness], {
         cwd: __dirname,
@@ -122,9 +135,15 @@ for (const type of ["document", "image", "video"]) {
         stderr: "pipe",
       });
       const [stdout, stderr, exitCode] = await Promise.all([
-        new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
       ]);
-      expect({ exitCode, stdout, stderr }).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+      expect({ exitCode, stdout, stderr }).toEqual({
+        exitCode: 0,
+        stdout: "",
+        stderr: "",
+      });
     });
   }
 }

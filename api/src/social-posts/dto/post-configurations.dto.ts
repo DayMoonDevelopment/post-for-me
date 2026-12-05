@@ -1,5 +1,25 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum, IsOptional } from 'class-validator';
+import {
+  ApiExtraModels,
+  ApiProperty,
+  getSchemaPath,
+  IntersectionType,
+} from '@nestjs/swagger';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  IsArray,
+  IsBoolean,
+  IsEnum,
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  IsUrl,
+  MaxLength,
+  Matches,
+  ValidateNested,
+} from 'class-validator';
+import { Type } from 'class-transformer';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
 import { TikTokBusinessMusicSoundInfoDto } from '../../tiktok-business/dto/tiktok-business-music-sound-info.dto';
@@ -564,19 +584,142 @@ export class FacebookConfigurationDto extends BaseConfigurationDto {
   set_caption_for_each_image?: boolean;
 }
 
-export class LinkedinConfigurationDto extends BaseConfigurationDto {
+export class LinkedinPollDto {
   @ApiProperty({
     description:
-      'Title displayed in the LinkedIn PDF document viewer, limited to 200 characters. If omitted or blank, uses the trimmed caption (up to 200 characters), or "Document" when the caption is blank. Only applies to document posts.',
+      'Organic single-vote poll question (1–140 characters). Do not request sensitive personal data.',
+    maxLength: 140,
+  })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(140)
+  @Matches(/\S/)
+  question: string;
+
+  @ApiProperty({
+    description: '2–4 choices, each 1–30 characters.',
+    type: [String],
+    minItems: 2,
+    maxItems: 4,
+  })
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(4)
+  @IsString({ each: true })
+  @IsNotEmpty({ each: true })
+  @MaxLength(30, { each: true })
+  @Matches(/\S/, { each: true })
+  options: string[];
+
+  @ApiProperty({
+    enum: ['ONE_DAY', 'THREE_DAYS', 'SEVEN_DAYS', 'FOURTEEN_DAYS'],
+  })
+  @IsIn(['ONE_DAY', 'THREE_DAYS', 'SEVEN_DAYS', 'FOURTEEN_DAYS'])
+  duration: 'ONE_DAY' | 'THREE_DAYS' | 'SEVEN_DAYS' | 'FOURTEEN_DAYS';
+}
+
+export class LinkedinArticleDto {
+  @ApiProperty({
+    description:
+      'Article source URL (http/https). LinkedIn does not scrape preview metadata.',
+  })
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  url: string;
+
+  @ApiProperty({
+    description: 'Explicit article preview title.',
+    required: false,
+  })
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @ApiProperty({
+    description: 'Explicit article preview description.',
+    required: false,
+  })
+  @IsOptional()
+  @IsString()
+  description?: string;
+
+  @ApiProperty({
+    description:
+      'Public image URL uploaded with the Images API as the article thumbnail.',
+    required: false,
+  })
+  @IsOptional()
+  @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+  thumbnail_url?: string;
+}
+
+export class LinkedinControlsDto {
+  @ApiProperty({
+    description:
+      'LinkedIn visibility. PUBLIC for members and organizations; CONNECTIONS for members only. No container or logged-in-only publishing.',
+    enum: ['PUBLIC', 'CONNECTIONS'],
+    default: 'PUBLIC',
+    required: false,
+  })
+  @IsOptional()
+  @IsIn(['PUBLIC', 'CONNECTIONS'])
+  visibility?: 'PUBLIC' | 'CONNECTIONS';
+
+  @ApiProperty({
+    description:
+      'Disable resharing of this LinkedIn post. Supported for members and organizations with existing posting permissions.',
+    default: false,
+    required: false,
+  })
+  @IsOptional()
+  @IsBoolean()
+  is_reshare_disabled_by_author?: boolean;
+
+  @ApiProperty({
+    description:
+      'LinkedIn organic article. Mutually exclusive with poll, reshare, and media. Account overrides replace this entire object. Requires only existing member/organization posting permission.',
+    type: LinkedinArticleDto,
+    required: false,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LinkedinArticleDto)
+  article?: LinkedinArticleDto;
+}
+
+export class LinkedinConfigurationDto extends IntersectionType(
+  BaseConfigurationDto,
+  LinkedinControlsDto,
+) {
+  @ApiProperty({
+    description:
+      'LinkedIn caption override. Supports @[Exact Name](urn:li:organization:123) and @[Name](urn:li:person:123) mentions using caller-supplied URNs; no identity lookup. Organization names must match exactly (case sensitive).',
+    required: false,
+    nullable: true,
+  })
+  declare caption?: string | null;
+
+  @ApiProperty({
+    description:
+      'Stable organic single-vote poll for member or organization accounts with existing posting permissions. Mutually exclusive with article, reshare, and media. Account overrides replace the whole poll object; multi-vote and anonymous-voter settings are not supported.',
+    type: LinkedinPollDto,
+    required: false,
+  })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => LinkedinPollDto)
+  poll?: LinkedinPollDto;
+
+  @ApiProperty({
+    description:
+      'Title for a single LinkedIn image, video, or PDF. PDF titles are limited to 200 characters; omitted or blank PDF titles use the trimmed caption or "Document". Not supported with multi-image posts, articles, polls, or reshares.',
     nullable: true,
     required: false,
-    maxLength: 200,
   })
   title?: string;
 
   @ApiProperty({
     description:
-      'LinkedIn UGC post id to reshare. The caption is used as the reshare commentary.',
+      'LinkedIn numeric UGC post id or full share/ugcPost URN to reshare. Caption is the commentary. Cannot be combined with media, article, or poll.',
     nullable: true,
     required: false,
   })
@@ -679,7 +822,8 @@ export class PlatformConfigurationsDto {
 }
 //
 
-export class AccountConfigurationDetailsDto {
+@ApiExtraModels(TwitterPollDto, LinkedinPollDto)
+export class AccountConfigurationDetailsDto extends LinkedinControlsDto {
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,
@@ -948,12 +1092,16 @@ export class AccountConfigurationDetailsDto {
   auto_add_music?: boolean;
 
   @ApiProperty({
-    description: 'Poll options for the twitter',
+    description:
+      'Poll for X or LinkedIn. LinkedIn uses question, options, and duration; replaces the entire platform poll object. Cannot be combined with LinkedIn media, article, or reshare.',
     required: false,
     nullable: false,
-    type: TwitterPollDto,
+    oneOf: [
+      { $ref: getSchemaPath(TwitterPollDto) },
+      { $ref: getSchemaPath(LinkedinPollDto) },
+    ],
   })
-  poll?: TwitterPollDto;
+  poll?: TwitterPollDto | LinkedinPollDto;
 
   @ApiProperty({
     description: 'Id of the twitter community to post to',
@@ -1039,7 +1187,7 @@ export class AccountConfigurationDetailsDto {
 
   @ApiProperty({
     description:
-      'LinkedIn UGC post id to reshare. The caption is used as the reshare commentary.',
+      'LinkedIn numeric UGC post id or full share/ugcPost URN to reshare. Caption is the commentary. Cannot be combined with media, article, or poll.',
     nullable: true,
     required: false,
   })
