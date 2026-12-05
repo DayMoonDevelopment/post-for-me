@@ -34,6 +34,30 @@ export type Database = {
   }
   public: {
     Tables: {
+      limits: {
+        Row: {
+          code: string
+          id: string
+          post_limit: number | null
+          x_link_post_limit: number | null
+          x_post_limit: number | null
+        }
+        Insert: {
+          code: string
+          id?: string
+          post_limit?: number | null
+          x_link_post_limit?: number | null
+          x_post_limit?: number | null
+        }
+        Update: {
+          code?: string
+          id?: string
+          post_limit?: number | null
+          x_link_post_limit?: number | null
+          x_post_limit?: number | null
+        }
+        Relationships: []
+      }
       projects: {
         Row: {
           auth_callback_url: string | null
@@ -167,6 +191,7 @@ export type Database = {
           end_at: string
           enforcement_enabled: boolean
           id: number
+          limit_id: string | null
           link_limit: number | null
           start_at: string
           subscription_id: string
@@ -179,6 +204,7 @@ export type Database = {
           end_at: string
           enforcement_enabled?: boolean
           id?: never
+          limit_id?: string | null
           link_limit?: number | null
           start_at: string
           subscription_id: string
@@ -191,6 +217,7 @@ export type Database = {
           end_at?: string
           enforcement_enabled?: boolean
           id?: never
+          limit_id?: string | null
           link_limit?: number | null
           start_at?: string
           subscription_id?: string
@@ -199,6 +226,13 @@ export type Database = {
           total_limit?: number | null
         }
         Relationships: [
+          {
+            foreignKeyName: "quickstart_x_usage_windows_limit_id_fkey"
+            columns: ["limit_id"]
+            isOneToOne: false
+            referencedRelation: "limits"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "quickstart_x_usage_windows_team_id_fkey"
             columns: ["team_id"]
@@ -450,6 +484,7 @@ export type Database = {
           count: number
           end_at: string
           limit: number
+          limit_id: string | null
           start_at: string
           team_id: string
         }
@@ -457,6 +492,7 @@ export type Database = {
           count?: number
           end_at: string
           limit: number
+          limit_id?: string | null
           start_at: string
           team_id: string
         }
@@ -464,10 +500,18 @@ export type Database = {
           count?: number
           end_at?: string
           limit?: number
+          limit_id?: string | null
           start_at?: string
           team_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "social_post_team_usage_limit_id_fkey"
+            columns: ["limit_id"]
+            isOneToOne: false
+            referencedRelation: "limits"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "social_post_team_usage_team_id_fkey"
             columns: ["team_id"]
@@ -1176,6 +1220,15 @@ export type Database = {
         }
         Returns: number
       }
+      increment_team_usage_from_limit: {
+        Args: {
+          p_end_at: string
+          p_limit_id: string
+          p_start_at: string
+          p_team_id: string
+        }
+        Returns: number
+      }
       is_system_project: {
         Args: { project_id_param: string }
         Returns: boolean
@@ -1216,6 +1269,17 @@ export type Database = {
           p_subscription_id: string
           p_team_id: string
           p_total_limit?: number
+        }
+        Returns: number
+      }
+      sync_quickstart_x_window_from_limit: {
+        Args: {
+          p_end_at: string
+          p_limit_id: string
+          p_observed_at?: string
+          p_start_at: string
+          p_subscription_id: string
+          p_team_id: string
         }
         Returns: number
       }

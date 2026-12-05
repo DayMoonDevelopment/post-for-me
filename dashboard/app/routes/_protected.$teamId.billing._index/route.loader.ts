@@ -6,9 +6,12 @@ import { stripe } from "~/lib/.server/stripe";
 import { withSupabase } from "~/lib/.server/supabase";
 import {
   STRIPE_CREDS_ADDON_PRODUCT_ID,
-  PRICING_TIERS,
   STRIPE_CANCELLED_STATUSES,
 } from "~/lib/.server/stripe.constants";
+import {
+  getPricingTiers,
+  type PricingTier,
+} from "~/lib/.server/pricing-catalog";
 import { getSubscriptionPlanInfo } from "~/lib/.server/get-subscription-plan-info";
 import {
   SCHEDULE_TYPE,
@@ -43,6 +46,8 @@ export const loader = withSupabase(async (context) => {
   if (team.error) {
     return new Response("Team not found", { status: 404 });
   }
+
+  const pricingTiers = await getPricingTiers();
 
   const teamDashboardUrl = new URL(
     `/${team.data.id}/billing`,
@@ -85,7 +90,7 @@ export const loader = withSupabase(async (context) => {
     ) {
       subscription = latestSubscription;
       hasSubscription = true;
-      planInfo = getSubscriptionPlanInfo(subscription);
+      planInfo = await getSubscriptionPlanInfo(subscription);
       isLegacyPlan = planInfo.isLegacy;
       isNewPricingPlan = planInfo.isNewPricing;
 
@@ -163,7 +168,7 @@ export const loader = withSupabase(async (context) => {
         isLegacyPlan,
         isNewPricingPlan,
         cancelAt,
-        pricingTiers: PRICING_TIERS,
+        pricingTiers,
         xUsage,
         xUsageUnavailable,
       };
@@ -177,6 +182,7 @@ export const loader = withSupabase(async (context) => {
     currentUserData: currentUser.data.user,
     stripeSuccessUrl,
     request,
+    pricingTiers,
   });
 
   return {
@@ -193,7 +199,7 @@ export const loader = withSupabase(async (context) => {
     isLegacyPlan,
     isNewPricingPlan,
     cancelAt,
-    pricingTiers: PRICING_TIERS,
+    pricingTiers,
     xUsage,
     xUsageUnavailable,
   };
@@ -261,6 +267,7 @@ async function createCheckoutSessionUrl({
   currentUserData,
   stripeSuccessUrl,
   request,
+  pricingTiers,
 }: {
   teamDashboardUrl: string;
   stripeSuccessUrl: string;
@@ -272,8 +279,9 @@ async function createCheckoutSessionUrl({
   };
   currentUserData: { id: string };
   request: Request;
+  pricingTiers: PricingTier[];
 }): Promise<string | null> {
-  const defaultTier = PRICING_TIERS[0];
+  const defaultTier = pricingTiers[0];
   if (!defaultTier) return null;
 
   const product = await stripe.products.retrieve(defaultTier.productId);

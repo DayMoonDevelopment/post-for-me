@@ -2,18 +2,31 @@
 
 ## Metadata and rollout
 
-1. Apply `api/supabase/migrations/20261205193000_quickstart_x_usage.sql` and deploy
-   the dashboard entitlement webhook and Trigger reconciliation tasks. Regenerate
-   DB types independently in every affected sibling. No general usage RPC changes.
-2. On the **billing product** (not its price), set `quickstart_x_post_limit` and
-   `quickstart_x_link_post_limit` to the total/link columns in
-   [Quickstart/pricing documentation](quickstart-x-limits.md). Verify all eight
-   products, test/live mode IDs, `social_post_limit`, and the legacy/addon product
-   environment IDs in both dashboard and Trigger. Legacy products must have
-   **neither** X key. Custom/enterprise products can omit both or set both.
-   Values must be canonical nonnegative integers, links <= total. Partial,
-   negative, fractional, empty, overflow, or malformed values fail closed.
-   Never infer entitlements from dollar amounts or configure legacy caps.
+1. Apply both `20261205193000_quickstart_x_usage.sql` and
+   `20261205210000_product_limits.sql` from `api/supabase/migrations/` **before
+   deploying the new consumers**. Regenerate DB types independently in every
+   affected sibling. The second migration seeds `public.limits`: `lm_` IDs,
+   unique codes, general posts, X total posts, and X linked posts. Null X caps
+   explicitly mean uncapped; zero disables that publication category.
+2. On each **billing product** (not its price), set `limit_code` to its catalog
+   code. Do this in test and live mode before deploying code. The seeded codes
+   are `pro-1k`, `pro-2-5k`, `pro-5k`, `pro-10k`, `pro-20k`, `pro-40k`,
+   `pro-100k`, `pro-200k`, `enterprise-300k`, and `legacy`. The eight Pro rows
+   match the [documented allowances](quickstart-x-limits.md). Enterprise starts
+   with its existing 300,000 general posts and **uncapped X**, not invented X
+   limits. Add a distinct catalog record/code for negotiated enterprise/custom
+   allowances. Legacy must reference an uncapped X record. Credentials addons
+   are not billing plans and do not need a code.
+
+   Verify environment product IDs in both dashboard and Trigger. Missing,
+   whitespace-padded, or unknown codes and failed catalog reads fail closed;
+   absence no longer means uncapped. Old `social_post_limit`,
+   `quickstart_x_post_limit`, and `quickstart_x_link_post_limit` metadata are
+   ignored by new consumers. Keep them during a rolling deploy for old workers,
+   then remove them after all consumers have switched. Never infer allowances
+   from prices. Product IDs, plan names, and display prices remain configured
+   separately; all numeric post allowances come from the catalog.
+
 3. Deploy live recording with `QUICKSTART_X_ENFORCEMENT_ENABLED` absent/false.
    This bypasses admission limits, **not** entitlement verification or the
    durable publication safety ledger. Drain pre-ledger posting workers before
@@ -23,6 +36,16 @@
    publishing refreshes current Stripe state before every reservation. Billing
    webhooks read current subscriptions rather than event snapshots and retry
    entitlement-sync errors. Failed lookups never create an uncapped window.
+   Reconciliation links X windows to catalog IDs without changing ledger usage.
+   General-post increments and upgrade webhooks also link active windows to the
+   catalog. Existing numeric snapshots and historical counts are preserved;
+   references are not guessed from matching numbers during migration. General
+   backfill resolves the catalog too, but **do not rerun it merely to populate
+   IDs**: it reconstructs counts from Stripe and has separate operator semantics.
+   Limits are period snapshots: upgrades apply immediately without resetting
+   counts; numeric downgrades retain the prior snapshot/reference until rollover.
+   New windows read the current catalog values. Use a new code/record for a
+   different plan rather than repurposing a code used by another Stripe product.
 5. Run `backfill-quickstart-x-usage` with `{ "dry_run": true }`, optionally
    `team_id`, `batch_size` (1–500), `max_batches` (1–100). Follow returned `resume`
    checkpoints or `team_after` until both are null. Retain `dry_run` and

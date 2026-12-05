@@ -50,7 +50,8 @@ process.env.STRIPE_PRICING_TIER_40K_PRODUCT_ID = "tier_40k";
 process.env.STRIPE_PRICING_TIER_100K_PRODUCT_ID = "tier_100k";
 process.env.STRIPE_PRICING_TIER_200K_PRODUCT_ID = "tier_200k";
 process.env.STRIPE_API_PRODUCT_ID = "tier_legacy";
-process.env.LOOPS_SUBSCRIPTION_ALERT_TRANSACTIONAL_EMAIL_ID = "loops_subscription_alert";
+process.env.LOOPS_SUBSCRIPTION_ALERT_TRANSACTIONAL_EMAIL_ID =
+  "loops_subscription_alert";
 process.env.LOOPS_USAGE_THRESHOLD_TRANSACTIONAL_EMAIL_ID = "loops_threshold";
 // Exercised by the escape-hatch flow tests below; team_1 (used by every
 // other test) is deliberately absent so the hatch stays out of their way.
@@ -61,6 +62,26 @@ let mod: typeof import("../process-usage-limits");
 
 beforeAll(async () => {
   mod = await import("../process-usage-limits");
+});
+
+const catalogPosts: Record<string, number> = {
+  tier_1k: 1000,
+  tier_2_5k: 2500,
+  tier_5k: 5000,
+  tier_10k: 10000,
+  tier_20k: 20000,
+  tier_40k: 40000,
+  tier_100k: 100000,
+  tier_200k: 200000,
+};
+
+beforeEach(() => {
+  mod.stripe.products.retrieve = mock(async (id: string) => ({
+    id,
+    metadata: { limit_code: id },
+    default_price: `price_${id}`,
+  })) as any;
+  mod.supabaseClient.from = fakeSupabaseFrom() as any;
 });
 
 const makeSubscription = (
@@ -138,6 +159,21 @@ let teamNotificationsQueryCount = 0;
 const fakeSupabaseFrom =
   (alertRows: ReturnType<typeof alertRow>[] = []) =>
   (table: string) => {
+    if (table === "limits") {
+      let code = "";
+      const builder: any = {
+        select: () => builder,
+        eq: (_column: string, value: string) => {
+          code = value;
+          return builder;
+        },
+        single: async () => ({
+          data: { id: `lm_${code}`, code, post_limit: catalogPosts[code] },
+          error: null,
+        }),
+      };
+      return builder;
+    }
     if (table === "team_notifications") {
       teamNotificationsQueryCount += 1;
       let queriedType: string | undefined;
@@ -241,15 +277,36 @@ describe("hasScheduledCancellation", () => {
 });
 
 describe("getSubscriptionPlanInfo", () => {
-  test("identifies a new-pricing tier by product id", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(makeSubscription());
+  test("orders upgrade targets by catalog allowances, not configured product slots", async () => {
+    catalogPosts.tier_1k = 3000;
+    try {
+      const tiers = await mod.getPricingTiers();
+      expect(tiers[0].productId).toBe("tier_2_5k");
+      expect(tiers[1].productId).toBe("tier_1k");
+    } finally {
+      catalogPosts.tier_1k = 1000;
+    }
+  });
+  test("uses catalog allowances instead of a hardcoded product amount", async () => {
+    catalogPosts.tier_1k = 1234;
+    try {
+      expect(
+        (await mod.getSubscriptionPlanInfo(makeSubscription())).postLimit,
+      ).toBe(1234);
+      expect((await mod.getPricingTiers())[0].posts).toBe(1234);
+    } finally {
+      catalogPosts.tier_1k = 1000;
+    }
+  });
+  test("identifies a new-pricing tier by product id", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(makeSubscription());
     expect(planInfo.isLegacy).toBe(false);
     expect(planInfo.postLimit).toBe(1000);
     expect(planInfo.productId).toBe("tier_1k");
   });
 
-  test("identifies the legacy plan by product id", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(
+  test("identifies the legacy plan by product id", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(
       makeSubscription({
         items: {
           data: [{ price: { product: "tier_legacy" }, current_period_end: 0 }],
@@ -260,8 +317,8 @@ describe("getSubscriptionPlanInfo", () => {
     expect(planInfo.postLimit).toBeNull();
   });
 
-  test("returns all-null info for an unrecognized product", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(
+  test("returns all-null info for an unrecognized product", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(
       makeSubscription({
         items: {
           data: [{ price: { product: "unknown" }, current_period_end: 0 }],
@@ -572,7 +629,9 @@ describe("usage notification records", () => {
       mod.findSubscriptionAlertForPlan(records, 2500).retryable?.row.id,
     ).toBe("tn_existing");
     // A different scheduled plan is a different update — no match.
-    expect(mod.findSubscriptionAlertForPlan(records, 5000).retryable).toBeNull();
+    expect(
+      mod.findSubscriptionAlertForPlan(records, 5000).retryable,
+    ).toBeNull();
   });
 });
 
@@ -679,7 +738,9 @@ describe("processWarningWindow (usage_alert path)", () => {
     await mod.processWarningWindow(makeUsageWindow({ count: 960 }) as any);
 
     expect(taskTriggerCalls.length).toBe(1);
-    expect((taskTriggerCalls[0].payload.meta_data as any).tracking.threshold).toBe(95);
+    expect(
+      (taskTriggerCalls[0].payload.meta_data as any).tracking.threshold,
+    ).toBe(95);
   });
 
   test("a delivered warning at a higher threshold for the same limit suppresses re-sends without touching Stripe", async () => {
@@ -715,9 +776,7 @@ describe("processWarningWindow (usage_alert path)", () => {
       data: [
         makeSubscription({
           items: {
-            data: [
-              { price: { product: "tier_2_5k" }, current_period_end: 0 },
-            ],
+            data: [{ price: { product: "tier_2_5k" }, current_period_end: 0 }],
           } as any,
         }),
       ],
@@ -814,7 +873,9 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     // creating the new one, independent of getActiveScheduleForSubscription's
     // own list call above.
     mod.stripe.subscriptionSchedules.release = mock(async () => ({})) as any;
-    mod.stripe.products.retrieve = mock(async () => ({
+    mod.stripe.products.retrieve = mock(async (id: string) => ({
+      id,
+      metadata: { limit_code: id },
       default_price: "price_next_tier",
     })) as any;
     return { create, update };
@@ -890,7 +951,9 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     expect(metadata.tracking.usage_count).toBe(1200);
     expect(metadata.tracking.current_limit).toBe(1000);
     expect(metadata.tracking.new_plan_post_limit).toBe(2500);
-    expect(metadata.data.loops.transactional_id).toBe("loops_subscription_alert");
+    expect(metadata.data.loops.transactional_id).toBe(
+      "loops_subscription_alert",
+    );
     // The action path needs no team_notifications lookup at all.
     expect(teamNotificationsQueryCount).toBe(0);
   });
@@ -1028,7 +1091,11 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     })) as any;
     mockExistingScheduleAtTier25k();
     const { create, update } = mockScheduleCreation();
-    const retrieve = mock(async () => ({ default_price: "price_200k" }));
+    const retrieve = mock(async (id: string) => ({
+      id,
+      metadata: { limit_code: id },
+      default_price: "price_200k",
+    }));
     mod.stripe.products.retrieve = retrieve as any;
 
     await mod.processExceededUsageWindow(
@@ -1040,7 +1107,8 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     expect(update).toHaveBeenCalledTimes(1);
     expect(taskTriggerCalls).toHaveLength(1);
     expect(
-      (taskTriggerCalls[0].payload.meta_data as any).tracking.new_plan_post_limit,
+      (taskTriggerCalls[0].payload.meta_data as any).tracking
+        .new_plan_post_limit,
     ).toBe(200000);
   });
 

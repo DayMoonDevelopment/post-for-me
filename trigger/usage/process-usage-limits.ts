@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { Database, Json } from "../supabase.types";
 import { captureServerEvent, deterministicUuid } from "../lib/posthog";
 import { randomUUID } from "crypto";
+import { resolveProductLimits } from "./product-limits";
 
 export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 export const supabaseClient = createClient<Database>(
@@ -145,9 +146,9 @@ export const USAGE_WARNING_THRESHOLDS = [95, 90, 80] as const;
 // Does not depend on array order, so appending a new threshold can't
 // silently change which one wins.
 export const getCrossedUsageThreshold = (percentage: number): number | null =>
-  USAGE_WARNING_THRESHOLDS.filter((threshold) => percentage >= threshold).reduce<
-    number | null
-  >(
+  USAGE_WARNING_THRESHOLDS.filter(
+    (threshold) => percentage >= threshold,
+  ).reduce<number | null>(
     (highest, candidate) =>
       highest === null || candidate > highest ? candidate : highest,
     null,
@@ -188,58 +189,71 @@ const retryTeamNotification = async (
 };
 
 // Keep in sync with dashboard/app/lib/.server/stripe.constants.ts — same env
-// vars, same shape, same filter for self-serve tiers only. Enterprise products
+// vars, same product/name/price shape, same filter for self-serve tiers only.
+// Post allowances come from product limit_code -> public.limits. Enterprise products
 // are deliberately excluded: managed by hand, never auto-upgraded or targets.
-const PRICING_TIERS = [
+const PRICING_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_1K_PRODUCT_ID,
     name: "Pro",
-    posts: 1000,
     price: 10,
   },
   {
     productId: STRIPE_PRICING_TIER_2_5K_PRODUCT_ID,
     name: "Pro",
-    posts: 2500,
     price: 25,
   },
   {
     productId: STRIPE_PRICING_TIER_5K_PRODUCT_ID,
     name: "Pro",
-    posts: 5000,
     price: 50,
   },
   {
     productId: STRIPE_PRICING_TIER_10K_PRODUCT_ID,
     name: "Pro",
-    posts: 10000,
     price: 75,
   },
   {
     productId: STRIPE_PRICING_TIER_20K_PRODUCT_ID,
     name: "Pro",
-    posts: 20000,
     price: 150,
   },
   {
     productId: STRIPE_PRICING_TIER_40K_PRODUCT_ID,
     name: "Pro",
-    posts: 40000,
     price: 300,
   },
   {
     productId: STRIPE_PRICING_TIER_100K_PRODUCT_ID,
     name: "Pro",
-    posts: 100000,
     price: 500,
   },
   {
     productId: STRIPE_PRICING_TIER_200K_PRODUCT_ID,
     name: "Pro",
-    posts: 200000,
     price: 1000,
   },
 ].filter((tier) => tier.productId); // Filter out tiers without product IDs
+
+type PricingTier = (typeof PRICING_PRODUCTS)[number] & { posts: number };
+
+export async function getPricingTiers(): Promise<PricingTier[]> {
+  return (await Promise.all(PRICING_PRODUCTS.map(resolvePricingProduct))).sort(
+    (a, b) => a.posts - b.posts,
+  );
+}
+
+async function resolvePricingProduct(
+  config: (typeof PRICING_PRODUCTS)[number],
+): Promise<PricingTier> {
+  const product = await stripe.products.retrieve(config.productId);
+  if ("deleted" in product && product.deleted)
+    throw new Error("Deleted pricing product");
+  const limit = await resolveProductLimits(supabaseClient, product.metadata);
+  if (limit.post_limit === null)
+    throw new Error("Pricing product has no post allowance");
+  return { ...config, posts: limit.post_limit };
+}
 
 // Array of all new pricing tier product IDs for easy checking
 const NEW_PRICING_TIER_PRODUCT_IDS = [
@@ -253,12 +267,18 @@ const NEW_PRICING_TIER_PRODUCT_IDS = [
   STRIPE_PRICING_TIER_200K_PRODUCT_ID,
 ].filter(Boolean); // Filter out empty strings
 
-export const getSubscriptionPlanInfo = (subscription: Stripe.Subscription) => {
+export const getSubscriptionPlanInfo = async (
+  subscription: Stripe.Subscription,
+) => {
   // Check if subscription has any new pricing tier products
   for (const item of subscription.items.data) {
-    const productId = item.price.product as string;
+    const productId =
+      typeof item.price.product === "string"
+        ? item.price.product
+        : item.price.product.id;
     if (NEW_PRICING_TIER_PRODUCT_IDS.includes(productId)) {
-      const tier = PRICING_TIERS.find((t) => t.productId === productId);
+      const config = PRICING_PRODUCTS.find((t) => t.productId === productId);
+      const tier = config ? await resolvePricingProduct(config) : null;
       if (tier) {
         return {
           isLegacy: false,
@@ -274,7 +294,10 @@ export const getSubscriptionPlanInfo = (subscription: Stripe.Subscription) => {
   }
 
   const hasLegacyProduct = subscription.items.data.some(
-    (item) => item.price.product === STRIPE_API_PRODUCT_ID,
+    (item) =>
+      (typeof item.price.product === "string"
+        ? item.price.product
+        : item.price.product.id) === STRIPE_API_PRODUCT_ID,
   );
 
   if (hasLegacyProduct) {
@@ -348,10 +371,10 @@ const getProductIdFromPrice = async (
 
 type EligibleSubscriptionPlan = {
   subscription: Stripe.Subscription;
-  planInfo: ReturnType<typeof getSubscriptionPlanInfo>;
+  planInfo: Awaited<ReturnType<typeof getSubscriptionPlanInfo>>;
   currentPlanItem: Stripe.SubscriptionItem;
   currentPeriodEnd: number;
-  nextTier: (typeof PRICING_TIERS)[number] | null;
+  nextTier: PricingTier | null;
 };
 
 /**
@@ -389,7 +412,7 @@ export const getEligibleSubscriptionPlan = async ({
     return null;
   }
 
-  const planInfo = getSubscriptionPlanInfo(subscription);
+  const planInfo = await getSubscriptionPlanInfo(subscription);
 
   if (planInfo.isLegacy || !planInfo.postLimit) {
     logger.info("Skipping usage-limit automation for subscription", {
@@ -433,7 +456,7 @@ export const getEligibleSubscriptionPlan = async ({
   }
 
   const currentPeriodEnd = currentPlanItem.current_period_end;
-  const nextTier = getNextTier(planInfo.productId, PRICING_TIERS);
+  const nextTier = getNextTier(planInfo.productId, await getPricingTiers());
 
   return {
     subscription,
@@ -629,8 +652,8 @@ const maybeTriggerUsageNotification = async ({
 // this to land on the wrong tier or desync from the dashboard's copy.
 const getNextTier = (
   currentProductId: string | null,
-  tiers: typeof PRICING_TIERS,
-): (typeof PRICING_TIERS)[number] | null => {
+  tiers: PricingTier[],
+): PricingTier | null => {
   if (!currentProductId) {
     return null;
   }
@@ -734,7 +757,7 @@ const getScheduledTierForSubscription = async ({
 }: {
   schedule: Stripe.SubscriptionSchedule;
   currentPeriodEnd: number;
-}): Promise<(typeof PRICING_TIERS)[number] | null> => {
+}): Promise<PricingTier | null> => {
   const upgradePhase = schedule.phases.find(
     (phase) => phase.start_date >= currentPeriodEnd,
   );
@@ -752,7 +775,7 @@ const getScheduledTierForSubscription = async ({
       continue;
     }
 
-    const tier = PRICING_TIERS.find(
+    const tier = (await getPricingTiers()).find(
       (candidate) => candidate.productId === productId,
     );
 
@@ -775,7 +798,7 @@ const scheduleUpgrade = async ({
   subscription: Stripe.Subscription;
   currentPlanItem: Stripe.SubscriptionItem;
   currentPeriodEnd: number;
-  nextTier: (typeof PRICING_TIERS)[number];
+  nextTier: PricingTier;
 }): Promise<void> => {
   const nextTierProduct = await stripe.products.retrieve(nextTier.productId);
   const nextTierPriceId = getDefaultPriceId(nextTierProduct);
@@ -887,7 +910,7 @@ const buildUsageEmailMetadata = ({
   currentLimit: number;
   currentPlanPostLimit: number | null;
   currentPlanName: string | null;
-  tier: (typeof PRICING_TIERS)[number] | null;
+  tier: PricingTier | null;
   tierRole: "suggested" | "updated";
   periodStart: string;
   transactionalEmailId: string;
@@ -951,9 +974,9 @@ const sendSubscriptionAlert = ({
   teamName: string | null;
   usage: number;
   currentLimit: number;
-  planInfo: ReturnType<typeof getSubscriptionPlanInfo>;
+  planInfo: Awaited<ReturnType<typeof getSubscriptionPlanInfo>>;
   usageWindow: TeamUsageWindow;
-  newTier: (typeof PRICING_TIERS)[number];
+  newTier: PricingTier;
   message: string;
 }): Promise<void> =>
   maybeTriggerUsageNotification({
@@ -996,7 +1019,7 @@ const trackUpgradeScheduled = async ({
   stripeCustomerId: string;
   subscription: Stripe.Subscription;
   fromProductId: string | null;
-  toTier: (typeof PRICING_TIERS)[number];
+  toTier: PricingTier;
   previousScheduledProductId?: string | null;
   usage: number;
   currentLimit: number;
@@ -1014,9 +1037,10 @@ const trackUpgradeScheduled = async ({
       return;
     }
 
+    const pricingTiers = await getPricingTiers();
     const postLimitOf = (productId: string | null | undefined) =>
       productId
-        ? (PRICING_TIERS.find((tier) => tier.productId === productId)?.posts ??
+        ? (pricingTiers.find((tier) => tier.productId === productId)?.posts ??
           null)
         : null;
 
@@ -1195,6 +1219,7 @@ export const processExceededUsageWindow = async (
     }
 
     if (usage > scheduledTier.posts) {
+      const PRICING_TIERS = await getPricingTiers();
       const scheduledTierIndex = PRICING_TIERS.findIndex(
         (tier) => tier.productId === scheduledTier.productId,
       );

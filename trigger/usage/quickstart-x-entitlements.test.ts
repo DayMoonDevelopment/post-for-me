@@ -1,81 +1,68 @@
 import { describe, expect, it } from "bun:test";
 import type Stripe from "stripe";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "../supabase.types";
 import {
-  parseXLimits,
   resolveXEntitlements,
+  syncXEntitlements,
 } from "./quickstart-x-entitlements";
+import { resolveProductLimits } from "./product-limits";
 import { classifyXContent } from "../posting/platforms/twitter-post-client";
 import { reconstructXCaption } from "./backfill-quickstart-x-usage";
 
-describe("Quickstart X metadata", () => {
-  it.each([
-    [420, 20],
-    [1050, 50],
-    [2100, 100],
-    [3150, 150],
-    [6300, 300],
-    [12600, 600],
-    [21000, 1000],
-    [42000, 2000],
-  ])("reads %i total / %i linked directly from metadata", (total, links) => {
+const plan = {
+  id: "lm_custom",
+  code: "custom",
+  post_limit: 1234,
+  x_post_limit: 17,
+  x_link_post_limit: 2,
+};
+function database(row = plan, error: Error | null = null) {
+  return {
+    from: (table: string) => {
+      expect(table).toBe("limits");
+      return {
+        select: () => ({
+          eq: (column: string, value: string) => {
+            expect(column).toBe("code");
+            expect(value).toBe("custom");
+            return { single: async () => ({ data: row, error }) };
+          },
+        }),
+      };
+    },
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      expect(name).toBe("sync_quickstart_x_window_from_limit");
+      expect(args.p_limit_id).toBe("lm_custom");
+      expect(args.p_total_limit).toBeUndefined();
+      return { data: 1, error: null };
+    },
+  } as unknown as SupabaseClient<Database>;
+}
+
+describe("product limit codes", () => {
+  it("reads all numeric allowances from the catalog, ignoring old metadata", async () => {
     expect(
-      parseXLimits({
-        quickstart_x_post_limit: String(total),
-        quickstart_x_link_post_limit: String(links),
+      await resolveProductLimits(database(), {
+        limit_code: "custom",
+        social_post_limit: "99999",
       }),
-    ).toEqual({ total, links });
+    ).toEqual(plan);
   });
-  it("only treats two absent keys as uncapped; legacy caps are a config error", () => {
-    expect(parseXLimits({})).toEqual({ total: null, links: null });
-    expect(parseXLimits({}, true)).toEqual({ total: null, links: null });
-    expect(() =>
-      parseXLimits(
-        { quickstart_x_post_limit: "420", quickstart_x_link_post_limit: "20" },
-        true,
-      ),
-    ).toThrow();
+  it.each([{}, { limit_code: "" }, { limit_code: " custom" }] as Record<
+    string,
+    string
+  >[])("rejects missing/invalid codes", async (metadata) => {
+    await expect(resolveProductLimits(database(), metadata)).rejects.toThrow(
+      "limit_code",
+    );
   });
-  it.each([
-    "",
-    "-1",
-    "1.5",
-    "NaN",
-    "Infinity",
-    "1e3",
-    " 20",
-    "020",
-    "2147483648",
-  ])("rejects malformed metadata %s", (bad) => {
-    expect(() =>
-      parseXLimits({
-        quickstart_x_post_limit: "420",
-        quickstart_x_link_post_limit: bad,
+  it("propagates lookup failures instead of silently granting unlimited usage", async () => {
+    await expect(
+      resolveProductLimits(database(plan, new Error("unknown code")), {
+        limit_code: "custom",
       }),
-    ).toThrow();
-    expect(() =>
-      parseXLimits({
-        quickstart_x_post_limit: bad,
-        quickstart_x_link_post_limit: "0",
-      }),
-    ).toThrow();
-  });
-  it("rejects partial metadata and links above total; permits zero", () => {
-    expect(() => parseXLimits({ quickstart_x_post_limit: "420" })).toThrow();
-    expect(() =>
-      parseXLimits({ quickstart_x_link_post_limit: "20" }),
-    ).toThrow();
-    expect(() =>
-      parseXLimits({
-        quickstart_x_post_limit: "1",
-        quickstart_x_link_post_limit: "2",
-      }),
-    ).toThrow();
-    expect(
-      parseXLimits({
-        quickstart_x_post_limit: "0",
-        quickstart_x_link_post_limit: "0",
-      }),
-    ).toEqual({ total: 0, links: 0 });
+    ).rejects.toThrow("unknown code");
   });
 });
 
@@ -150,30 +137,51 @@ describe("authoritative billing lookup", () => {
       products: { retrieve: async () => ({ id: "custom-product", metadata }) },
     } as unknown as Stripe;
   }
-  it("allows custom products with both keys absent, without a tier/price lookup", async () => {
-    expect(await resolveXEntitlements(stripe({}), "customer")).toMatchObject({
+  it("allows an explicitly uncapped catalog record, without a tier/price lookup", async () => {
+    expect(
+      await resolveXEntitlements(
+        stripe({ limit_code: "custom" }),
+        "customer",
+        database({
+          ...plan,
+          x_post_limit: null,
+          x_link_post_limit: null,
+        } as unknown as typeof plan),
+      ),
+    ).toMatchObject({
       total: null,
       links: null,
     });
     expect(
       await resolveXEntitlements(
         stripe({
-          quickstart_x_post_limit: "17",
-          quickstart_x_link_post_limit: "2",
+          limit_code: "custom",
         }),
         "customer",
+        database(),
       ),
     ).toMatchObject({ total: 17, links: 2 });
   });
   it("does not convert lookup failures or malformed product metadata to uncapped", async () => {
     await expect(
-      resolveXEntitlements(stripe({}, "lookup"), "customer"),
+      resolveXEntitlements(stripe({}, "lookup"), "customer", database()),
     ).rejects.toThrow("unavailable");
     await expect(
       resolveXEntitlements(
         stripe({ quickstart_x_post_limit: "10" }),
         "customer",
+        database(),
       ),
-    ).rejects.toThrow("Invalid");
+    ).rejects.toThrow("limit_code");
+  });
+  it("synchronizes by catalog ID rather than passing client-supplied numbers", async () => {
+    expect(
+      await syncXEntitlements(
+        database(),
+        stripe({ limit_code: "custom" }),
+        "team",
+        "customer",
+      ),
+    ).toMatchObject({ windowId: 1, limitId: "lm_custom" });
   });
 });

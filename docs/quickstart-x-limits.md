@@ -32,9 +32,11 @@ month. Mid-period upgrades increase limits without resetting usage. Scheduled
 downgrades apply next period. Other destinations continue when an X account
 fails its quota check. Hitting an X cap does **not** automatically upgrade a plan.
 
-Legacy plans and products with neither X metadata key are uncapped. Custom-
+Legacy plans and products linked to an explicitly uncapped catalog record are uncapped. Custom-
 credential projects and other platforms do not use these X caps. Existing
 general post allowances and usage billing still apply. Custom/enterprise X
-limits, when configured, come from their Stripe product, not the plan price.
+limits, when configured, come from `public.limits` via the Stripe product's
+`limit_code` metadata, not the plan price. Missing or unknown codes are configuration
+errors, not unlimited allowances. General-post allowances use the same catalog.
 
 See [the rollout checklist](quickstart-x-rollout.md) for deployment prerequisites.

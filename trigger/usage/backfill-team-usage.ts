@@ -2,6 +2,7 @@ import { createClient } from "@supabase/supabase-js";
 import { logger, task } from "@trigger.dev/sdk";
 import Stripe from "stripe";
 import { Database } from "../supabase.types";
+import { resolveProductLimits } from "./product-limits";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -67,18 +68,21 @@ const getSubscriptionItemProduct = async (
 
 const getSubscriptionLimitDetails = async (
   subscription: Stripe.Subscription,
-): Promise<{ limit: number; item: Stripe.SubscriptionItem }> => {
+): Promise<{
+  limit: number;
+  limitId: string;
+  item: Stripe.SubscriptionItem;
+}> => {
   for (const item of subscription.items.data) {
     const product = await getSubscriptionItemProduct(item);
-    const limitValue = product.metadata.social_post_limit;
-    const limit = Number(limitValue);
-
-    if (limitValue && Number.isFinite(limit) && limit > 0) {
-      return { limit, item };
+    if (product.id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
+    const plan = await resolveProductLimits(supabase, product.metadata);
+    if (plan.post_limit !== null) {
+      return { limit: plan.post_limit, limitId: plan.id, item };
     }
   }
 
-  throw new Error("No subscription item has valid social_post_limit metadata");
+  throw new Error("No subscription item has a general post allowance");
 };
 
 const fetchTeamsWithStripeCustomers = async (): Promise<TeamRow[]> => {
@@ -222,7 +226,8 @@ export const backfillTeamUsage = task({
           continue;
         }
 
-        const { limit, item } = await getSubscriptionLimitDetails(subscription);
+        const { limit, limitId, item } =
+          await getSubscriptionLimitDetails(subscription);
 
         const currentStart = item.current_period_start;
         const currentEnd = item.current_period_end;
@@ -252,6 +257,7 @@ export const backfillTeamUsage = task({
             team_id: team.id,
             count: previousCount,
             limit,
+            limit_id: limitId,
             start_at: asIso(previousStart),
             end_at: asIso(previousEnd),
           },
@@ -259,6 +265,7 @@ export const backfillTeamUsage = task({
             team_id: team.id,
             count: currentCount,
             limit,
+            limit_id: limitId,
             start_at: asIso(currentStart),
             end_at: asIso(currentEnd),
           },

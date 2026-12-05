@@ -1,7 +1,10 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-import { getNextTier, resolveTargetTier } from "./pricing-tiers";
-import { ENTERPRISE_TIERS, PRICING_TIERS } from "./stripe.constants";
+import {
+  getNextTier,
+  resolveTargetTier as resolveWithTiers,
+} from "./pricing-tiers";
+import { ENTERPRISE_PRODUCTS, PRICING_PRODUCTS } from "./stripe.constants";
 import type { PlanInfo } from "./get-subscription-plan-info";
 
 vi.hoisted(() => {
@@ -27,6 +30,14 @@ vi.hoisted(() => {
 
 afterAll(() => vi.unstubAllEnvs());
 
+const PRICING_TIERS = PRICING_PRODUCTS.map((tier, index) => ({
+  ...tier,
+  posts: [1000, 2500, 5000, 10000, 20000, 40000, 100000, 200000][index]!,
+}));
+const resolveTargetTier = (
+  args: Omit<Parameters<typeof resolveWithTiers>[0], "tiers">,
+) => resolveWithTiers({ ...args, tiers: PRICING_TIERS });
+
 const tiers = [
   { productId: "prod_1k", name: "Pro", posts: 1000, price: 10 },
   { productId: "prod_5k", name: "Pro", posts: 5000, price: 50 },
@@ -48,7 +59,7 @@ function planInfo(overrides: Partial<PlanInfo> = {}): PlanInfo {
 
 describe("getNextTier", () => {
   it("never upgrades an enterprise plan or offers enterprise above 200K", () => {
-    expect(ENTERPRISE_TIERS).toHaveLength(1);
+    expect(ENTERPRISE_PRODUCTS).toHaveLength(1);
     expect(PRICING_TIERS).toHaveLength(8);
     expect(
       PRICING_TIERS.some((tier) => tier.productId === "prod_enterprise"),

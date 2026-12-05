@@ -32,7 +32,7 @@ function product(id: string, socialPostLimit?: string) {
   return {
     id,
     deleted: false,
-    metadata: socialPostLimit ? { social_post_limit: socialPostLimit } : {},
+    metadata: socialPostLimit ? { limit_code: `test-${socialPostLimit}` } : {},
   };
 }
 
@@ -51,13 +51,7 @@ function subscription({
   } as never;
 }
 
-function usageWindowRow({
-  limit,
-  endAt,
-}: {
-  limit: number;
-  endAt: string;
-}) {
+function usageWindowRow({ limit, endAt }: { limit: number; endAt: string }) {
   return {
     team_id: "team_1",
     count: 0,
@@ -75,7 +69,8 @@ function supabaseServiceRole({
   const updateEqThird = vi.fn().mockResolvedValue({ error: null });
   const updateEqSecond = vi.fn(() => ({ eq: updateEqThird }));
   const updateEqFirst = vi.fn(() => ({ eq: updateEqSecond }));
-  const update = vi.fn(() => ({ eq: updateEqFirst }));
+  const lte = vi.fn(() => ({ eq: updateEqFirst }));
+  const update = vi.fn(() => ({ lte }));
 
   const maybeSingle = vi.fn().mockResolvedValue({ data: window, error: null });
   const limitFn = vi.fn(() => ({ maybeSingle }));
@@ -84,18 +79,33 @@ function supabaseServiceRole({
   const eq = vi.fn(() => ({ order: orderFirst }));
   const select = vi.fn(() => ({ eq }));
 
-  const from = vi.fn(() => ({ select, update }));
+  const from = vi.fn((table: string) =>
+    table === "limits"
+      ? {
+          select: () => ({
+            eq: (_column: string, code: string) => ({
+              single: async () => ({
+                data: { id: `lm_${code}`, post_limit: Number(code.slice(5)) },
+                error: null,
+              }),
+            }),
+          }),
+        }
+      : { select, update },
+  );
 
   return {
     client: { from } as never,
     update,
+    lte,
     updateEqFirst,
     updateEqSecond,
     updateEqThird,
   };
 }
 
-const oneHourFromNow = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
+const oneHourFromNow = () =>
+  new Date(Date.now() + 60 * 60 * 1000).toISOString();
 const oneHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
 beforeEach(() => {
@@ -116,7 +126,7 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
     expect(releaseSchedulesForCustomerMock).not.toHaveBeenCalled();
   });
 
-  it("does nothing when no subscription item has valid social_post_limit metadata", async () => {
+  it("does nothing when the product has no limit_code", async () => {
     resolveTeamMock.mockResolvedValue({ id: "team_1" });
     retrieveProductMock.mockResolvedValue(product("prod_1"));
     const { client, update } = supabaseServiceRole({ window: null });
@@ -153,7 +163,7 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
     expect(releaseSchedulesForCustomerMock).not.toHaveBeenCalled();
   });
 
-  it("does nothing when the new limit is not an upgrade (same tier or downgrade)", async () => {
+  it("links an existing same-tier window without releasing schedules", async () => {
     resolveTeamMock.mockResolvedValue({ id: "team_1" });
     retrieveProductMock.mockResolvedValue(product("prod_1", "1000"));
     const { client, update } = supabaseServiceRole({
@@ -162,7 +172,10 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
 
     await syncTeamUsageLimitOnUpgrade(subscription(), client);
 
-    expect(update).not.toHaveBeenCalled();
+    expect(update).toHaveBeenCalledWith({
+      limit: 1000,
+      limit_id: "lm_test-1000",
+    });
     expect(releaseSchedulesForCustomerMock).not.toHaveBeenCalled();
   });
 
@@ -180,7 +193,10 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
       client,
     );
 
-    expect(update).toHaveBeenCalledWith({ limit: 5000 });
+    expect(update).toHaveBeenCalledWith({
+      limit: 5000,
+      limit_id: "lm_test-5000",
+    });
     expect(updateEqFirst).toHaveBeenCalledWith("team_id", "team_1");
     expect(updateEqSecond).toHaveBeenCalledWith(
       "start_at",
@@ -195,7 +211,8 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
     });
   });
 
-  it("resolves the limit from whichever line item carries valid social_post_limit metadata", async () => {
+  it("resolves the plan catalog record without treating the credentials addon as a plan", async () => {
+    vi.stubEnv("STRIPE_CREDS_ADDON_PRODUCT_ID", "prod_addon");
     resolveTeamMock.mockResolvedValue({ id: "team_1" });
     retrieveProductMock
       .mockResolvedValueOnce(product("prod_addon"))
@@ -217,6 +234,10 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
 
     await syncTeamUsageLimitOnUpgrade(multiItemSubscription, client);
 
-    expect(update).toHaveBeenCalledWith({ limit: 5000 });
+    expect(update).toHaveBeenCalledWith({
+      limit: 5000,
+      limit_id: "lm_test-5000",
+    });
+    vi.unstubAllEnvs();
   });
 });

@@ -10,6 +10,7 @@ import {
   STRIPE_CANCELLED_STATUSES,
 } from "~/lib/.server/stripe.constants";
 import { getSubscriptionPlanInfo } from "~/lib/.server/get-subscription-plan-info";
+import { getPricingTiers } from "~/lib/.server/pricing-catalog";
 import { resolveTargetTier } from "~/lib/.server/pricing-tiers";
 import {
   SCHEDULE_METADATA_KEY,
@@ -152,9 +153,10 @@ async function handleUpgradeFromLegacy({
       return new Response("Team is not on a legacy plan", { status: 400 });
     }
 
-    const planInfo = getSubscriptionPlanInfo(subscription);
+    const planInfo = await getSubscriptionPlanInfo(subscription);
 
     const resolution = resolveTargetTier({
+      tiers: await getPricingTiers(),
       tierIndexRaw: upgradeResult.data.tierIndex,
       planInfo,
     });
@@ -269,7 +271,7 @@ async function handleCreateCheckout({
 
   // A canceled/unpaid existingSubscription is allowed through above, but its
   // plan info shouldn't gate this as an "upgrade" — it's a fresh checkout.
-  const planInfo = getSubscriptionPlanInfo(
+  const planInfo = await getSubscriptionPlanInfo(
     existingSubscription &&
       !STRIPE_CANCELLED_STATUSES.includes(existingSubscription.status)
       ? existingSubscription
@@ -277,6 +279,7 @@ async function handleCreateCheckout({
   );
 
   const resolution = resolveTargetTier({
+    tiers: await getPricingTiers(),
     tierIndexRaw: checkoutResult.data.tierIndex,
     planInfo,
   });

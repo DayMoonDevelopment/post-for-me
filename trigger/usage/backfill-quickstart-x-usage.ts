@@ -86,7 +86,7 @@ export const backfillQuickstartXUsage = task({
       };
       try {
         entitlement = dryRun
-          ? await resolveXEntitlements(stripe, team.stripe_customer_id!)
+          ? await resolveXEntitlements(stripe, team.stripe_customer_id!, db)
           : await syncXEntitlements(
               db,
               stripe,
