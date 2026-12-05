@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, IntersectionType } from '@nestjs/swagger';
 import { IsEnum, IsOptional } from 'class-validator';
 import { SocialPostMediaDto } from './post-media.dto';
 import { InstagramAudioConfigurationDto } from '../../instagram/dto/instagram-audio-configuration.dto';
@@ -87,10 +87,72 @@ export class PinterestConfigurationDto extends BaseConfigurationDto {
   link?: string;
 }
 
-export class InstagramConfigurationDto extends BaseConfigurationDto {
+export class InstagramPollAttachmentDto {
+  @ApiProperty({ minLength: 1, maxLength: 25 })
+  option_a: string;
+
+  @ApiProperty({ minLength: 1, maxLength: 25 })
+  option_b: string;
+
+  @ApiProperty({ required: false, minLength: 1, maxLength: 25 })
+  option_c?: string;
+
+  @ApiProperty({
+    description: 'Requires option_c.',
+    required: false,
+    minLength: 1,
+    maxLength: 25,
+  })
+  option_d?: string;
+}
+
+export class InstagramPublishingOptionsDto {
   @ApiProperty({
     description:
-      'Selected audio for a single video Reel, Facebook Login only. Not supported for Instagram Login, photos, carousels, or Stories. Publishing integration follows in PFM-1291.',
+      'Instagram caption poll: Facebook Login only, on professional-account feed photos, Reels, or carousel parents (not Stories or children). Requires a non-empty effective caption as the question; cannot combine with an enabled comment prompt. Options are trimmed, 1–25 characters each; serialized JSON must be at most 200 characters. Account overrides replace the entire poll object, not individual options.',
+    type: InstagramPollAttachmentDto,
+    required: false,
+  })
+  poll_attachment?: InstagramPollAttachmentDto;
+
+  @ApiProperty({
+    description:
+      'Instagram Facebook Login only. Requires poll_attachment, even when false. True leaves the poll open indefinitely; false uses the default 3-day duration. Not supported on Stories; set on the carousel parent only.',
+    required: false,
+  })
+  is_poll_duration_extended?: boolean;
+
+  @ApiProperty({
+    description:
+      'Instagram Facebook Login only: use the non-empty effective caption as a comment prompt on professional-account feed photos, Reels, or carousel parents. Not supported on Stories or children. True cannot combine with poll_attachment; explicit false is forwarded.',
+    required: false,
+  })
+  is_comment_prompt_used?: boolean;
+
+  @ApiProperty({
+    description:
+      'Instagram Facebook Login only: paid partnership label on professional-account media, using the existing instagram_basic permission. Creator must be eligible for branded content with branded content tools enabled. Not supported on remixed or close-friends-only media. May be used without sponsors. Explicit false cannot combine with non-empty sponsor IDs. Set on the carousel parent only.',
+    required: false,
+  })
+  is_paid_partnership?: boolean;
+
+  @ApiProperty({
+    description:
+      'Instagram Facebook Login only, via existing instagram_basic permission. Up to 2 unique explicit Instagram user IDs as numeric strings, not usernames; sponsors must be professional accounts and cannot be the creator or blocked accounts. Non-empty IDs imply a paid partnership label; brand approval may be pending. No sponsor discovery or additional consent is performed. Not supported on remixed or close-friends-only media. Set on the carousel parent only. Account overrides replace the entire array; [] clears inherited sponsors.',
+    type: [String],
+    maxItems: 2,
+    required: false,
+  })
+  branded_content_sponsor_ids?: string[];
+}
+
+export class InstagramConfigurationDto extends IntersectionType(
+  BaseConfigurationDto,
+  InstagramPublishingOptionsDto,
+) {
+  @ApiProperty({
+    description:
+      'Selected audio mapped to audio_configuration on single video Reel container creation, Facebook Login only. Ignored for Instagram Login, photos, carousels, or Stories, with audio_ignored_reason in result details. Zero volumes are preserved. Account overrides replace the entire audio_configuration object.',
     type: InstagramAudioConfigurationDto,
     required: false,
   })
@@ -679,7 +741,7 @@ export class PlatformConfigurationsDto {
 }
 //
 
-export class AccountConfigurationDetailsDto {
+export class AccountConfigurationDetailsDto extends InstagramPublishingOptionsDto {
   @ApiProperty({
     description: 'Disclose that the X post contains AI-generated media.',
     required: false,

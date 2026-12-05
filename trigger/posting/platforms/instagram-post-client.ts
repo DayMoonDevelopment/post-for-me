@@ -2,6 +2,10 @@ import { wait } from "@trigger.dev/sdk";
 import { triggerImageTransform } from "../../media/trigger-image-transform";
 import { PostClient } from "../post-client";
 import axios from "axios";
+import {
+  buildInstagramPublishingOptions,
+  isInstagramLogin,
+} from "./instagram-publishing-options";
 import { normalizePlatform } from "../../lib/platform.utils";
 import { shouldSkipProcessing } from "../image-processing-utils";
 import {
@@ -39,14 +43,11 @@ export class InstagramPostClient extends PostClient {
   ).replace(/\/+$/, "");
   #apiVersion = process.env.FACEBOOK_API_VERSION || "v25.0";
   #instagramApiVersion = process.env.INSTAGRAM_API_VERSION || "v23.0";
-  #oauthApiVersion = process.env.FACEBOOK_OAUTH_API_VERSION || "v20.0";
+  #oauthApiVersion = process.env.FACEBOOK_OAUTH_API_VERSION || this.#apiVersion;
 
   getApiBaseUrl(account: SocialAccount) {
     // Use graph.instagram.com for direct IG tokens, graph.facebook.com otherwise
-    if (
-      account.social_provider_metadata?.connection_type === "instagram" ||
-      (account.access_token && account.access_token.startsWith("IG"))
-    ) {
+    if (isInstagramLogin(account)) {
       return `${this.#graphInstagramApiUrl}/${this.#instagramApiVersion}`;
     }
     return `${this.#graphApiUrl}/${this.#apiVersion}`;
@@ -164,6 +165,12 @@ export class InstagramPostClient extends PostClient {
 
     try {
       const sanitizedCaption = this.#sanitizeCaption(caption);
+      buildInstagramPublishingOptions(
+        platformConfig,
+        account,
+        sanitizedCaption,
+        media,
+      );
 
       if (platformConfig?.audio_configuration !== undefined) {
         if (this.getApiBaseUrl(account).includes("graph.instagram.com")) {
@@ -178,7 +185,10 @@ export class InstagramPostClient extends PostClient {
             "Audio selection requires a single video Reel, not Stories, photos, or carousels";
         }
         if (audioIgnoredReason) {
-          platformConfig = { ...platformConfig, audio_configuration: undefined };
+          platformConfig = {
+            ...platformConfig,
+            audio_configuration: undefined,
+          };
         } else {
           this.#buildAudioConfiguration(platformConfig.audio_configuration);
         }
@@ -214,6 +224,7 @@ export class InstagramPostClient extends PostClient {
       }
 
       let platformId: string | null = null;
+      let captionAddOnAttachmentStatus: string | undefined;
       let lastPublishError: unknown;
       const maxPublishAttempts = 15;
       let publishAttempts = 0;
@@ -246,6 +257,8 @@ export class InstagramPostClient extends PostClient {
           this.responses.push({ publishResponse: publishResponse.data });
 
           platformId = publishResponse.data.id;
+          captionAddOnAttachmentStatus =
+            publishResponse.data.caption_add_on_attachment_status;
         } catch (error) {
           if (this.isTerminalAuthError(error)) {
             throw error;
@@ -298,7 +311,12 @@ export class InstagramPostClient extends PostClient {
         provider_post_url: platformUrl,
         provider_post_id: platformId,
         details: {
-          ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+          ...(captionAddOnAttachmentStatus && {
+            caption_add_on_attachment_status: captionAddOnAttachmentStatus,
+          }),
+          ...(audioIgnoredReason && {
+            audio_ignored_reason: audioIgnoredReason,
+          }),
           warning:
             media.length > this.#maxItems
               ? `Only first ${this.#maxItems} items were posted`
@@ -411,6 +429,12 @@ export class InstagramPostClient extends PostClient {
       [isVideo ? "video_url" : "image_url"]: signedUrl,
       caption: caption,
       access_token: account.access_token,
+      ...buildInstagramPublishingOptions(
+        platformConfig,
+        account,
+        caption,
+        media,
+      ),
     };
 
     if (medium.alt_text) {
@@ -430,9 +454,8 @@ export class InstagramPostClient extends PostClient {
 
         if (createMediaParams.media_type === "REELS") {
           if (platformConfig?.audio_configuration !== undefined) {
-            createMediaParams.audio_configuration = this.#buildAudioConfiguration(
-              platformConfig.audio_configuration,
-            );
+            createMediaParams.audio_configuration =
+              this.#buildAudioConfiguration(platformConfig.audio_configuration);
           }
           if (platformConfig?.trial_reel_type) {
             createMediaParams.trial_params = {
@@ -445,7 +468,7 @@ export class InstagramPostClient extends PostClient {
 
           if (thumbnailUrl) {
             createMediaParams.cover_url = thumbnailUrl;
-          } else if (medium.thumbnail_timestamp_ms) {
+          } else if (medium.thumbnail_timestamp_ms != null) {
             createMediaParams.thumb_offset = medium.thumbnail_timestamp_ms;
           }
 
@@ -471,7 +494,9 @@ export class InstagramPostClient extends PostClient {
         if (medium.tags && medium.tags.length > 0) {
           createMediaParams.product_tags = medium.tags
             .filter(
-              (t) => normalizePlatform(t.platform) == "instagram" && t.type == "product",
+              (t) =>
+                normalizePlatform(t.platform) == "instagram" &&
+                t.type == "product",
             )
             .map((t) => ({ product_id: t.id, x: t.x, y: t.y }));
         }
@@ -482,7 +507,8 @@ export class InstagramPostClient extends PostClient {
     if (medium.tags && medium.tags.length > 0) {
       createMediaParams.user_tags = medium.tags
         .filter(
-          (t) => normalizePlatform(t.platform) == "instagram" && t.type == "user",
+          (t) =>
+            normalizePlatform(t.platform) == "instagram" && t.type == "user",
         )
         .map((t) => ({
           username: t.id,
@@ -518,15 +544,21 @@ export class InstagramPostClient extends PostClient {
       if (
         volume !== undefined &&
         (typeof volume !== "number" ||
-          !Number.isInteger(volume) || volume < 0 || volume > 100)
+          !Number.isInteger(volume) ||
+          volume < 0 ||
+          volume > 100)
       ) {
         throw new Error(`${field} must be an integer between 0 and 100`);
       }
     }
     return {
       audio_id: audio.audio_id,
-      ...(audio.audio_volume !== undefined && { audio_volume: audio.audio_volume }),
-      ...(audio.video_volume !== undefined && { video_volume: audio.video_volume }),
+      ...(audio.audio_volume !== undefined && {
+        audio_volume: audio.audio_volume,
+      }),
+      ...(audio.video_volume !== undefined && {
+        video_volume: audio.video_volume,
+      }),
     };
   }
 
@@ -595,7 +627,8 @@ export class InstagramPostClient extends PostClient {
       if (!isVideo && medium.tags && medium.tags.length > 0) {
         itemPayload.user_tags = medium.tags
           .filter(
-            (t) => normalizePlatform(t.platform) == "instagram" && t.type == "user",
+            (t) =>
+              normalizePlatform(t.platform) == "instagram" && t.type == "user",
           )
           .map((t) => ({
             username: t.id,
@@ -607,7 +640,9 @@ export class InstagramPostClient extends PostClient {
       if (medium.tags && medium.tags.length > 0) {
         itemPayload.product_tags = medium.tags
           .filter(
-            (t) => normalizePlatform(t.platform) == "instagram" && t.type == "product",
+            (t) =>
+              normalizePlatform(t.platform) == "instagram" &&
+              t.type == "product",
           )
           .map((t) => ({ product_id: t.id, x: t.x, y: t.y }));
       }
@@ -636,6 +671,12 @@ export class InstagramPostClient extends PostClient {
       children: containerIds,
       caption: caption,
       access_token: account.access_token,
+      ...buildInstagramPublishingOptions(
+        platformConfig,
+        account,
+        caption,
+        media,
+      ),
     };
 
     // Meta rejects this parameter on carousel children; set it only on the parent.
@@ -1052,17 +1093,15 @@ export class InstagramPostClient extends PostClient {
       return { signedUrl, width: undefined, height: undefined };
     }
 
-    const result = await triggerImageTransform(
-      {
-        url: signedUrl,
-        mediumId: medium.id,
-        postId: medium.postId,
-        stored: medium.stored,
-        mediaProcessingBackend: medium.mediaProcessingBackend,
-        platform: "instagram",
-        options,
-      },
-    );
+    const result = await triggerImageTransform({
+      url: signedUrl,
+      mediumId: medium.id,
+      postId: medium.postId,
+      stored: medium.stored,
+      mediaProcessingBackend: medium.mediaProcessingBackend,
+      platform: "instagram",
+      options,
+    });
     if (!result.ok) {
       throw new Error("Failed to transform Instagram image");
     }

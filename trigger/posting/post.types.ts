@@ -145,6 +145,20 @@ export interface InstagramConfiguration {
   audio_name?: string;
   audio_configuration?: InstagramAudioConfiguration;
   is_ai_generated?: boolean;
+  /** Facebook Login only; feed photos, Reels, and carousel parents. */
+  poll_attachment?: InstagramPollAttachment;
+  is_poll_duration_extended?: boolean;
+  is_comment_prompt_used?: boolean;
+  /** Facebook Login only, using the existing instagram_basic permission. */
+  is_paid_partnership?: boolean;
+  branded_content_sponsor_ids?: string[];
+}
+
+export interface InstagramPollAttachment {
+  option_a: string;
+  option_b: string;
+  option_c?: string;
+  option_d?: string;
 }
 
 export interface TiktokConfiguration {
