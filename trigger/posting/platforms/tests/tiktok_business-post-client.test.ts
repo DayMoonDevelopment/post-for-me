@@ -4,6 +4,7 @@ import type {
   TiktokBusinessConfiguration,
   PostMedia,
 } from "../../post.types";
+import { resolvePlatformConfiguration } from "../../resolve-platform-configuration";
 
 const axiosPost = mock(async (_url: string, _payload: any, _config?: any) => ({
   data: { code: 0, data: { share_id: "share_1" } },
@@ -84,11 +85,205 @@ describe("TikTokBusinessPostClient AI-generated photo disclosure", () => {
         const [url, payload] = axiosPost.mock.calls[0];
         expect(url).toEndWith("/business/photo/publish/");
         expect(payload.photo_images).toHaveLength(count);
-        expect(payload.post_info.is_ai_generated).toBe(is_ai_generated ?? false);
+        if (is_ai_generated === true) {
+          expect(payload.post_info.is_ai_generated).toBe(true);
+        } else {
+          expect(payload.post_info).not.toHaveProperty("is_ai_generated");
+        }
         expect(payload).not.toHaveProperty("is_ai_generated");
       },
     );
   }
+});
+
+describe("TikTok Business publishing options", () => {
+  test.each([undefined, 0, 1])(
+    "maps photo cover %j",
+    async (photo_cover_index) => {
+      expect(
+        (await publish({ photo_cover_index }, [photo, photo])).success,
+      ).toBe(true);
+      expect(axiosPost.mock.calls[0][1].photo_cover_index).toBe(
+        photo_cover_index ?? 0,
+      );
+    },
+  );
+
+  test.each([-1, 0.5, 2, NaN, null, "0"])(
+    "rejects invalid photo cover %j",
+    async (index) => {
+      const result = await publish(
+        { photo_cover_index: index } as TiktokBusinessConfiguration,
+        [photo, photo],
+      );
+      expect(result.success).toBe(false);
+      expect(result.details.error.message).toContain("photo_cover_index");
+      expect(axiosPost).not.toHaveBeenCalled();
+      expect(axiosGet).not.toHaveBeenCalled();
+    },
+  );
+
+  test("validates against the truncated and filtered photo list", async () => {
+    const media = [photo, video, ...Array.from({ length: 32 }, () => photo)];
+    expect((await publish({ photo_cover_index: 31 }, media)).success).toBe(
+      false,
+    );
+    expect(axiosPost).not.toHaveBeenCalled();
+    expect((await publish({ photo_cover_index: 30 }, media)).success).toBe(
+      true,
+    );
+    expect(axiosPost.mock.calls[0][1].photo_images).toHaveLength(31);
+  });
+
+  test("rejects a photo cover on videos", async () => {
+    expect((await publish({ photo_cover_index: 0 })).success).toBe(false);
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  test.each([{ items: [video] }, { items: [photo, photo] }])(
+    "maps explicit locations under post_info: %j",
+    async ({ items }) => {
+      const location = {
+        location_id: "99999999999999999999",
+        location_name: "London",
+      };
+      expect((await publish(location, [...items])).success).toBe(true);
+      expect(axiosPost.mock.calls[0][1].post_info).toMatchObject(location);
+      expect(axiosPost.mock.calls[0][1]).not.toHaveProperty("location_id");
+    },
+  );
+
+  test.each([
+    { location_id: "123" },
+    { location_name: "London" },
+    { location_id: "", location_name: "London" },
+    { location_id: "123", location_name: " " },
+    { location_id: 123, location_name: "London" },
+    { location_id: null, location_name: "London" },
+  ])("rejects malformed location %j", async (config) => {
+    expect((await publish(config as TiktokBusinessConfiguration)).success).toBe(
+      false,
+    );
+    expect(axiosPost).not.toHaveBeenCalled();
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { items: [video] },
+    { items: [photo] },
+    { items: [video, photo] },
+  ])("rejects draft locations: %j", async ({ items }) => {
+    expect(
+      (
+        await publish(
+          { is_draft: true, location_id: "123", location_name: "London" },
+          [...items],
+        )
+      ).success,
+    ).toBe(false);
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  test("rejects mixed-media locations", async () => {
+    expect(
+      (
+        await publish({ location_id: "123", location_name: "London" }, [
+          photo,
+          video,
+        ])
+      ).success,
+    ).toBe(false);
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  test.each(["private", "friends", "followers"])(
+    "rejects non-public direct videos: %s",
+    async (privacy_status) => {
+      const result = await publish({ privacy_status });
+      expect(result.success).toBe(false);
+      expect(result.details.error.message).toContain("public");
+      expect(axiosPost).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each([{ items: [video] }, { items: [photo] }])(
+    "preserves draft behavior without location: %j",
+    async ({ items }) => {
+      expect(
+        (
+          await publish({ is_draft: true, privacy_status: "private" }, [
+            ...items,
+          ])
+        ).success,
+      ).toBe(true);
+      const info = axiosPost.mock.calls[0][1].post_info;
+      expect(
+        items[0].type === "video" ? info.upload_to_draft : info.is_draft,
+      ).toBe(true);
+      expect(info).not.toHaveProperty("location_id");
+    },
+  );
+
+  test("account overrides preserve zero, false and replace nested objects", async () => {
+    const config = resolvePlatformConfiguration(
+      {
+        photo_cover_index: 1,
+        location_id: "123",
+        location_name: "London",
+        is_ai_generated: true,
+        music_sound_info: { music_sound_id: "old", music_sound_volume: 50 },
+      },
+      {
+        photo_cover_index: 0,
+        location_name: "New name",
+        is_ai_generated: false,
+        music_sound_info: { music_sound_id: "new" },
+      },
+    ) as TiktokBusinessConfiguration;
+    expect(config.music_sound_info).toEqual({ music_sound_id: "new" });
+    expect((await publish(config, [photo, photo])).success).toBe(true);
+    const payload = axiosPost.mock.calls[0][1];
+    expect(payload.photo_cover_index).toBe(0);
+    expect(payload.post_info.location_name).toBe("New name");
+    expect(payload.post_info.location_id).toBe("123");
+    expect(payload.post_info).not.toHaveProperty("is_ai_generated");
+  });
+
+  test("validates the cover after account media overrides", async () => {
+    const config = resolvePlatformConfiguration(
+      { media: [photo, photo], photo_cover_index: 1 },
+      { media: [photo] },
+    ) as TiktokBusinessConfiguration;
+    const result = await publish(config, config.media);
+    expect(result.success).toBe(false);
+    expect(result.details.error.message).toContain("final photo list");
+    expect(axiosPost).not.toHaveBeenCalled();
+  });
+
+  test.each([{ items: [video] }, { items: [photo] }])(
+    "omits unselected locations and preserves public publishing: %j",
+    async ({ items }) => {
+      expect(
+        (await publish({ privacy_status: "public" }, [...items])).success,
+      ).toBe(true);
+      const info = axiosPost.mock.calls[0][1].post_info;
+      expect(info).not.toHaveProperty("location_id");
+      expect(info).not.toHaveProperty("location_name");
+      if (items[0].type === "image") {
+        expect(info.privacy_level).toBe("PUBLIC_TO_EVERYONE");
+      }
+    },
+  );
+
+  test.each([undefined, false, true])(
+    "preserves video AI behavior: %j",
+    async (is_ai_generated) => {
+      expect((await publish({ is_ai_generated })).success).toBe(true);
+      expect(axiosPost.mock.calls[0][1].post_info.is_ai_generated).toBe(
+        is_ai_generated ?? false,
+      );
+    },
+  );
 });
 
 describe("TikTokBusinessPostClient audio selection", () => {

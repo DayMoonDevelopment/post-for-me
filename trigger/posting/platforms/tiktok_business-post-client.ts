@@ -129,7 +129,10 @@ export class TikTokBusinessPostClient extends PostClient {
             "Audio selection requires a single video or photo post published directly, not mixed media or drafts";
           platformConfig = { ...platformConfig, music_sound_info: undefined };
         } else {
-          this.#buildMusicSoundInfo(platformConfig.music_sound_info, isPhotoPost);
+          this.#buildMusicSoundInfo(
+            platformConfig.music_sound_info,
+            isPhotoPost,
+          );
         }
       }
       if (media.length === 0) {
@@ -144,6 +147,7 @@ export class TikTokBusinessPostClient extends PostClient {
         };
       }
 
+      this.#validatePublishingOptions(platformConfig, media);
       const creatorInfoResponse = await this.#getCreatorInfo(account);
 
       const medium = media[0];
@@ -169,11 +173,13 @@ export class TikTokBusinessPostClient extends PostClient {
         });
       }
 
-      const { status, failReason, publicPostId } = await this.#getPublishStatus({
-        publishId,
-        account,
-        waitForPublicPostId: !platformConfig?.is_draft,
-      });
+      const { status, failReason, publicPostId } = await this.#getPublishStatus(
+        {
+          publishId,
+          account,
+          waitForPublicPostId: !platformConfig?.is_draft,
+        },
+      );
 
       if (
         (!this.#processedStatuses.includes(status) &&
@@ -188,7 +194,9 @@ export class TikTokBusinessPostClient extends PostClient {
             failReason ? ` Fail reason: ${failReason}` : ""
           }`,
           details: {
-            ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+            ...(audioIgnoredReason && {
+              audio_ignored_reason: audioIgnoredReason,
+            }),
             status,
             fail_reason: failReason,
             publish_id: publishId,
@@ -210,7 +218,9 @@ export class TikTokBusinessPostClient extends PostClient {
             ? "TikTok is still processing this draft after the task timed out. Check with TikTok to confirm its final status."
             : undefined,
           details: {
-            ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+            ...(audioIgnoredReason && {
+              audio_ignored_reason: audioIgnoredReason,
+            }),
             status: isProcessing ? "Processing" : "Saved as draft",
             message: isProcessing
               ? "TikTok is still processing this draft after the task timed out. Check with TikTok to confirm its final status."
@@ -233,7 +243,9 @@ export class TikTokBusinessPostClient extends PostClient {
           error_message:
             "TikTok is still processing this post after the task timed out. Publication could not be confirmed. Check with TikTok to confirm its final status.",
           details: {
-            ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+            ...(audioIgnoredReason && {
+              audio_ignored_reason: audioIgnoredReason,
+            }),
             status: "Processing",
             message:
               "TikTok is still processing this post after the task timed out. Publication could not be confirmed. Check with TikTok to confirm its final status.",
@@ -253,7 +265,9 @@ export class TikTokBusinessPostClient extends PostClient {
         provider_connection_id: account.id,
         provider_post_id: publicPostId ?? publishId,
         details: {
-          ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+          ...(audioIgnoredReason && {
+            audio_ignored_reason: audioIgnoredReason,
+          }),
           status: "Published successfully",
           requests: this.requests,
           responses: this.responses,
@@ -272,7 +286,9 @@ export class TikTokBusinessPostClient extends PostClient {
         provider_connection_id: account.id,
         error_message: "Failed to post to TikTok",
         details: {
-          ...(audioIgnoredReason && { audio_ignored_reason: audioIgnoredReason }),
+          ...(audioIgnoredReason && {
+            audio_ignored_reason: audioIgnoredReason,
+          }),
           error: errorDetails,
           requests: this.requests,
           responses: this.responses,
@@ -662,6 +678,7 @@ export class TikTokBusinessPostClient extends PostClient {
         custom_thumbnail_url: medium.thumbnail_url,
         post_info: {
           caption,
+          ...this.#buildLocation(platformData),
           ...(platformData?.music_sound_info !== undefined && {
             music_sound_info: this.#buildMusicSoundInfo(
               platformData.music_sound_info,
@@ -706,7 +723,10 @@ export class TikTokBusinessPostClient extends PostClient {
     if (!audio || typeof audio !== "object" || Array.isArray(audio)) {
       throw new Error("music_sound_info must be an object");
     }
-    if (typeof audio.music_sound_id !== "string" || !audio.music_sound_id.trim()) {
+    if (
+      typeof audio.music_sound_id !== "string" ||
+      !audio.music_sound_id.trim()
+    ) {
       throw new Error("music_sound_id must be a non-empty string");
     }
     // Photo publishing supports only the ID, not video volumes or clip offsets.
@@ -729,7 +749,9 @@ export class TikTokBusinessPostClient extends PostClient {
     for (const field of ["music_sound_start", "music_sound_end"] as const) {
       const value = audio[field];
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
-        throw new Error(`${field} must be a nonnegative integer in milliseconds`);
+        throw new Error(
+          `${field} must be a nonnegative integer in milliseconds`,
+        );
       }
     }
     if (
@@ -752,6 +774,73 @@ export class TikTokBusinessPostClient extends PostClient {
         video_original_sound_volume: audio.video_original_sound_volume,
       }),
     };
+  }
+
+  #validatePublishingOptions(
+    config: TiktokBusinessConfiguration,
+    media: PostMedia[],
+  ) {
+    const isVideo = media[0].type === "video";
+    if (config.photo_cover_index !== undefined) {
+      const photoCount = media
+        .slice(0, this.#maxItems)
+        .filter((item) => item.type !== "video").length;
+      if (
+        isVideo ||
+        !Number.isInteger(config.photo_cover_index) ||
+        config.photo_cover_index < 0 ||
+        config.photo_cover_index >= photoCount
+      ) {
+        throw new Error(
+          "photo_cover_index must be a zero-based integer within the final photo list; photos only",
+        );
+      }
+    }
+    if (
+      isVideo &&
+      !config.is_draft &&
+      config.privacy_status !== undefined &&
+      config.privacy_status !== "public"
+    ) {
+      throw new Error(
+        "TikTok Business direct video publishing supports only public privacy_status",
+      );
+    }
+    for (const field of ["location_id", "location_name"] as const) {
+      if (
+        config[field] !== undefined &&
+        (typeof config[field] !== "string" || !config[field].trim())
+      ) {
+        throw new Error(`${field} must be a non-empty string`);
+      }
+    }
+    if (
+      config.location_id !== undefined ||
+      config.location_name !== undefined
+    ) {
+      if (!config.location_id || !config.location_name) {
+        throw new Error(
+          "location_id and location_name must be provided together",
+        );
+      }
+      if (
+        config.is_draft ||
+        !(
+          media.every((item) => item.type === "image") ||
+          (media.length === 1 && isVideo)
+        )
+      ) {
+        throw new Error(
+          "Location tags require a single video or photo post published directly, not mixed media or drafts",
+        );
+      }
+    }
+  }
+
+  #buildLocation(config: TiktokBusinessConfiguration) {
+    return config.location_id !== undefined
+      ? { location_id: config.location_id, location_name: config.location_name }
+      : {};
   }
 
   async #processImages({
@@ -784,8 +873,9 @@ export class TikTokBusinessPostClient extends PostClient {
       payload: {
         business_id: account.social_provider_user_id,
         photo_images: photoUrls,
-        photo_cover_index: 0,
+        photo_cover_index: platformData.photo_cover_index ?? 0,
         post_info: {
+          ...this.#buildLocation(platformData),
           title: (title ?? "").slice(0, this.#titleLength),
           caption,
           ...(platformData?.music_sound_info !== undefined && {
@@ -808,10 +898,9 @@ export class TikTokBusinessPostClient extends PostClient {
               : platformData.auto_add_music === undefined
                 ? true
                 : platformData.auto_add_music,
-          is_ai_generated:
-            platformData.is_ai_generated === undefined
-              ? false
-              : platformData.is_ai_generated,
+          ...(platformData.is_ai_generated === true && {
+            is_ai_generated: true,
+          }),
           is_branded_content:
             platformData.disclose_branded_content === undefined
               ? false
@@ -852,16 +941,14 @@ export class TikTokBusinessPostClient extends PostClient {
       return signedUrl;
     }
 
-    const result = await triggerImageTransform(
-      {
-        url: signedUrl,
-        mediumId: medium.id,
-        postId: medium.postId,
-        stored: medium.stored,
-        mediaProcessingBackend: medium.mediaProcessingBackend,
-        platform: "tiktok_business",
-      },
-    );
+    const result = await triggerImageTransform({
+      url: signedUrl,
+      mediumId: medium.id,
+      postId: medium.postId,
+      stored: medium.stored,
+      mediaProcessingBackend: medium.mediaProcessingBackend,
+      platform: "tiktok_business",
+    });
     if (!result.ok) {
       throw new Error("Failed to transform TikTok Business image");
     }
