@@ -22,8 +22,7 @@ INSERT INTO public.limits(code, post_limit, x_post_limit, x_link_post_limit) VAL
     ('pro-40k', 40000, 12600, 600),
     ('pro-100k', 100000, 21000, 1000),
     ('pro-200k', 200000, 42000, 2000),
-    -- No invented enterprise X allowance. Configure negotiated caps explicitly.
-    ('enterprise-300k', 300000, NULL, NULL),
+    ('enterprise-300k', 300000, 63000, 3000),
     ('legacy', NULL, NULL, NULL);
 
 -- References identify the admitted plan; numeric columns are period snapshots.
