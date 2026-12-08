@@ -2,6 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database, Json } from "../supabase.types";
 import type { PostResult } from "../posting/post.types";
 import { logger } from "@trigger.dev/sdk";
+import { XQuotaError } from "./x-quota-error";
 
 type Admission = {
   status: string;
@@ -15,20 +16,6 @@ export type XReservation =
   | {
       transition: (state: string, result?: PostResult) => Promise<void>;
     };
-
-export class XQuotaError extends Error {
-  constructor(
-    public details: { code: string; cap?: number; reset_at?: string },
-  ) {
-    super(
-      details.code === "quota_total"
-        ? `Quickstart X total limit (${details.cap}) reached; resets ${details.reset_at}`
-        : details.code === "quota_link"
-          ? `Quickstart X linked-post limit (${details.cap}) reached; resets ${details.reset_at}`
-          : "Quickstart X publication pending reconciliation or quota state unavailable",
-    );
-  }
-}
 
 export async function reserveTeamCredit(
   db: SupabaseClient<Database>,

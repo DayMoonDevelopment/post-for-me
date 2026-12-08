@@ -62,7 +62,9 @@ export class StripeWebhookService {
       const failures = results.filter((result) => result.status === 'rejected');
       if (failures.length === 1) throw failures[0].reason;
       if (failures.length > 1)
-        throw new AggregateError(failures.map((failure) => failure.reason));
+        throw new AggregateError(
+          failures.map<unknown>((failure) => failure.reason),
+        );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(

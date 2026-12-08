@@ -138,10 +138,8 @@ describe('StripeWebhookService', () => {
         from: () => ({
           select: () => ({
             eq: () => ({
-              maybeSingle: async () => ({
-                data: { id: 'team_1' },
-                error: null,
-              }),
+              maybeSingle: () =>
+                Promise.resolve({ data: { id: 'team_1' }, error: null }),
             }),
           }),
         }),

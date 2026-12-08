@@ -18,7 +18,7 @@ mock.module("@trigger.dev/sdk", () => ({ logger: { warn: () => {} }, tasks: { tr
   return { ok: true, output: { success: true, mediaId: "media-id" } };
 }}, wait: { for: async () => {} } }));
 const { TwitterPostClient } = await import("../twitter-post-client.ts");
-const { XQuotaError } = await import("../../../usage/credit-allocations.ts");
+const { XQuotaError } = await import("../../../usage/x-quota-error.ts");
 const reserve = async (post, account, text, hasLink) => {
   events.push("reserve"); expect(text).toBe("example.com"); expect(hasLink).toBe(true);
   if (scenario === "quota") throw new XQuotaError({ code: "quota_link", cap: 20, reset_at: "reset" });

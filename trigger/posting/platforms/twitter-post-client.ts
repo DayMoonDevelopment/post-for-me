@@ -9,7 +9,7 @@ import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
 import type { reserveTeamCredit } from "../../usage/credit-allocations";
-import { XQuotaError } from "../../usage/credit-allocations";
+import { XQuotaError } from "../../usage/x-quota-error";
 import {
   PlatformAppCredentials,
   PostMedia,

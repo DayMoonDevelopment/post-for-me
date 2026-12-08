@@ -18,7 +18,7 @@ suite('Quickstart X transactional ledger', () => {
   const owner = randomUUID();
 
   async function sync(code = 'pro-1k', observed = new Date().toISOString()) {
-    const { rows } = await db.query(
+    const { rows } = await db.query<{ applied: boolean }>(
       `select sync_team_entitlement($1,'active',$2,id,'sub_test',$3,$4) as applied from limits where code=$5`,
       [team, observed, start, end, code],
     );
@@ -67,7 +67,7 @@ suite('Quickstart X transactional ledger', () => {
     ]);
   }
   async function save(postId: string, provider: string, a = account) {
-    const { rows } = await db.query(
+    const { rows } = await db.query<{ id: string }>(
       'insert into social_post_results(post_id,provider_connection_id,provider_post_id,success) values($1,$2,$3,true) returning id',
       [postId, a, provider],
     );
@@ -79,7 +79,7 @@ suite('Quickstart X transactional ledger', () => {
     dryRun = false,
   ) {
     return (
-      await db.query(
+      await db.query<{ status: string }>(
         'select record_historical_team_credit($1,$2,$3,$4,$5) as status',
         [team, window, resultId, linked, dryRun],
       )
@@ -87,7 +87,7 @@ suite('Quickstart X transactional ledger', () => {
   }
   async function verify() {
     return (
-      await db.query(
+      await db.query<{ verified: boolean }>(
         'select verify_team_credit_backfill($1,$2,now()) as verified',
         [team, window],
       )
@@ -95,7 +95,15 @@ suite('Quickstart X transactional ledger', () => {
   }
   async function usage() {
     return (
-      await db.query('select * from team_credit_usage where id=$1', [window])
+      await db.query<{
+        credits_used: string;
+        x_credits_used: string;
+        x_link_credits_used: string;
+        credit_limit: number | null;
+        x_credit_limit: number | null;
+        x_link_credit_limit: number | null;
+        backfilled_at: Date | null;
+      }>('select * from team_credit_usage where id=$1', [window])
     ).rows[0];
   }
   beforeEach(async () => {
@@ -124,7 +132,7 @@ suite('Quickstart X transactional ledger', () => {
     await sync();
     window = Number(
       (
-        await db.query(
+        await db.query<{ id: string }>(
           'update team_credit_usage set x_credit_limit=3,x_link_credit_limit=1 where team_id=$1 returning id',
           [team],
         )
