@@ -782,12 +782,13 @@ export class SocialPostsService {
 
   private async triggerPost(postId: string): Promise<void> {
     try {
-      const { data: post } = await this.supabaseService.supabaseClient
+      const { data: row, error } = await this.supabaseService.supabaseClient
         .from('social_posts')
         .select(
           `
             id,
             project_id,
+            projects!inner(team_id,is_system,teams!inner(stripe_customer_id)),
             caption,
             post_at,
             api_key,
@@ -820,9 +821,21 @@ export class SocialPostsService {
         .order('index', { referencedTable: 'social_post_media' })
         .single();
 
+      if (error || !row)
+        throw error ?? new Error('Post dispatch context missing');
+      const { projects, ...post } = row;
       await tasks.trigger(
         'process-post',
-        { index: 0, post },
+        {
+          index: 0,
+          post,
+          project: {
+            projectId: post.project_id,
+            teamId: projects.team_id,
+            isSystemProject: projects.is_system,
+            stripeCustomerId: projects.teams.stripe_customer_id,
+          },
+        },
         {
           idempotencyKey: `process-post:${postId}`,
           idempotencyKeyTTL: '1h',

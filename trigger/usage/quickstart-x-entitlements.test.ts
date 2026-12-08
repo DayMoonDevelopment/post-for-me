@@ -14,6 +14,9 @@ const plan = {
   id: "lm_custom",
   code: "custom",
   post_limit: 1234,
+  credits: 1234,
+  x_credits: 17,
+  x_link_credits: 2,
   x_post_limit: 17,
   x_link_post_limit: 2,
 };

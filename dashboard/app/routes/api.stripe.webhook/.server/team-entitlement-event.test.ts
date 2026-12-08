@@ -1,0 +1,136 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const { sync, updateKeys, track, legacySync, list } = vi.hoisted(() => ({
+  sync: vi.fn(),
+  updateKeys: vi.fn(),
+  track: vi.fn(),
+  legacySync: vi.fn(),
+  list: vi.fn(),
+}));
+vi.mock("~/lib/.server/quickstart-x-entitlements", () => ({
+  syncTeamEntitlement: sync,
+}));
+vi.mock("~/lib/.server/stripe", () => ({
+  stripe: { subscriptions: { list } },
+}));
+vi.mock("~/lib/.server/update-api-key-access.request", () => ({
+  updateAPIKeyAccess: updateKeys,
+}));
+vi.mock("./subscription-lifecycle-tracking", () => ({
+  trackSubscriptionLifecycle: track,
+}));
+vi.mock("./sync-usage-limit", () => ({
+  syncTeamUsageLimitOnUpgrade: legacySync,
+}));
+
+import { handleSubscriptionEvent } from "./subscription-event";
+
+const eq = vi.fn(() => ({
+  maybeSingle: async () => ({ data: { id: "team_1" } }),
+}));
+const db = { from: () => ({ select: () => ({ eq }) }) } as never;
+const event = (type: string, status: string) =>
+  ({
+    type,
+    data: { object: { id: "sub_1", customer: "cus_1", status } },
+  }) as Parameters<typeof handleSubscriptionEvent>[0];
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  sync.mockResolvedValue({ applied: true, entitlement: { status: "active" } });
+  list.mockImplementation(async ({ status }) => ({
+    data: status === "active" ? [{}] : [],
+  }));
+});
+
+describe("team entitlement webhook", () => {
+  it.each(["created", "updated", "deleted"])(
+    "refreshes current customer state on %s",
+    async (kind) => {
+      const input = event(`customer.subscription.${kind}`, "canceled");
+      await handleSubscriptionEvent(input, db);
+      expect(eq).toHaveBeenCalledWith("stripe_customer_id", "cus_1");
+      expect(sync).toHaveBeenCalledWith(
+        db,
+        expect.anything(),
+        "team_1",
+        "cus_1",
+        { syncLegacyX: true },
+      );
+      expect(updateKeys).toHaveBeenCalledWith(
+        { stripeCustomerId: "cus_1", enabled: true },
+        db,
+        { retryOnError: true },
+      );
+      expect(track).toHaveBeenCalledWith(input, db);
+    },
+  );
+
+  it("disables keys when current customer billing is inactive", async () => {
+    list.mockResolvedValue({ data: [] });
+    sync.mockResolvedValueOnce({ applied: true, entitlement: null });
+    await handleSubscriptionEvent(
+      event("customer.subscription.updated", "active"),
+      db,
+    );
+    expect(updateKeys).toHaveBeenCalledWith(
+      { stripeCustomerId: "cus_1", enabled: false },
+      db,
+      { retryOnError: true },
+    );
+  });
+
+  it("still reconciles key access when the entitlement write is stale", async () => {
+    sync.mockResolvedValueOnce({ applied: false, entitlement: null });
+    await handleSubscriptionEvent(
+      event("customer.subscription.deleted", "canceled"),
+      db,
+    );
+    expect(updateKeys).toHaveBeenCalledWith(
+      { stripeCustomerId: "cus_1", enabled: true },
+      db,
+      { retryOnError: true },
+    );
+  });
+
+  it("propagates entitlement errors for webhook retry", async () => {
+    sync.mockRejectedValueOnce(new Error("Billing unavailable"));
+    await expect(
+      handleSubscriptionEvent(
+        event("customer.subscription.updated", "active"),
+        db,
+      ),
+    ).rejects.toThrow("Billing unavailable");
+    expect(updateKeys).toHaveBeenCalledWith(
+      { stripeCustomerId: "cus_1", enabled: true },
+      db,
+      { retryOnError: true },
+    );
+  });
+
+  it("still disables keys and runs legacy updates when credits fail", async () => {
+    list.mockResolvedValue({ data: [] });
+    sync.mockRejectedValueOnce(new Error("Credit DB unavailable"));
+    const input = event("customer.subscription.updated", "active");
+    await expect(handleSubscriptionEvent(input, db)).rejects.toThrow(
+      "Credit DB unavailable",
+    );
+    expect(updateKeys).toHaveBeenCalledWith(
+      { stripeCustomerId: "cus_1", enabled: false },
+      db,
+      { retryOnError: true },
+    );
+    expect(legacySync).toHaveBeenCalledWith(input.data.object, db);
+  });
+
+  it("retries Unkey even after an entitlement write already succeeded", async () => {
+    const input = event("customer.subscription.created", "active");
+    updateKeys.mockRejectedValueOnce(new Error("Unkey unavailable"));
+    await expect(handleSubscriptionEvent(input, db)).rejects.toThrow(
+      "Unkey unavailable",
+    );
+    sync.mockResolvedValueOnce({ applied: false });
+    await expect(handleSubscriptionEvent(input, db)).resolves.toBeUndefined();
+    expect(updateKeys).toHaveBeenCalledTimes(2);
+  });
+});

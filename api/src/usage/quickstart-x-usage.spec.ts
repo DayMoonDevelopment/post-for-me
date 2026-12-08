@@ -116,6 +116,77 @@ suite('Quickstart X transactional ledger', () => {
     await db.end();
   });
 
+  it('records credits alongside the untouched legacy ledger and preserves the upgrade opt-out', async () => {
+    const observed = Date.now();
+    const syncCredits = (code: string, observation: number) =>
+      db.query(
+        `select sync_team_entitlement($1,'active',$2,id,'sub_test',$3,$4) as applied
+       from limits where code=$5`,
+        [team, new Date(observation).toISOString(), start, end, code],
+      );
+    await syncCredits('pro-2-5k', observed);
+    await db.query(
+      'update team_entitlements set upgradable=false where team_id=$1',
+      [team],
+    );
+    const postId = await post();
+    const allocate = (slot: string, hasLink: boolean) =>
+      db.query<{ id: string | null }>(
+        'select reserve_team_credit($1,$2,$3,$4,$5,$6) as id',
+        [team, postId, account, slot, hasLink, owner],
+      );
+    const credit = (await allocate('post', true)).rows[0].id;
+    expect(credit).not.toBeNull();
+    expect((await allocate('post', true)).rows[0].id).toBeNull();
+    const transitionCredit = (status: string) =>
+      db.query('select transition_team_credit($1,$2,$3,$4)', [
+        credit,
+        owner,
+        status,
+        'published',
+      ]);
+    await transitionCredit('submitting');
+    await Promise.all([
+      transitionCredit('consumed'),
+      transitionCredit('consumed'),
+    ]);
+    await syncCredits('pro-1k', observed + 2);
+    expect((await syncCredits('pro-2-5k', observed + 1)).rows[0].applied).toBe(
+      false,
+    );
+    expect(
+      (
+        await db.query(
+          'select upgradable from team_entitlements where team_id=$1',
+          [team],
+        )
+      ).rows,
+    ).toEqual([{ upgradable: false }]);
+    expect(
+      (
+        await db.query(
+          'select credit_limit, credits_used, x_credits_used, x_link_credits_used from team_credit_usage where team_id=$1',
+          [team],
+        )
+      ).rows,
+    ).toEqual([
+      {
+        credit_limit: 2500,
+        credits_used: '1',
+        x_credits_used: '1',
+        x_link_credits_used: '1',
+      },
+    ]);
+    expect(
+      (
+        await db.query(
+          'select id from quickstart_x_publications where team_id=$1',
+          [team],
+        )
+      ).rows,
+    ).toEqual([]);
+  });
+
   it('admits only one last-slot winner across concurrent workers and accounts', async () => {
     await sync(3, 1);
     const posts = await Promise.all(Array.from({ length: 20 }, () => post()));
@@ -408,6 +479,9 @@ suite('Quickstart X transactional ledger', () => {
       );
       await client.query("select set_config('request.jwt.claims',$1,true)", [
         JSON.stringify({ sub: user, role: 'authenticated' }),
+      ]);
+      await client.query("select set_config('request.jwt.claim.sub',$1,true)", [
+        user,
       ]);
       await client.query('set local role authenticated');
       const { rows } = await client.query(

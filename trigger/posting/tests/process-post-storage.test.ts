@@ -28,10 +28,10 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
     app_secret: "project-app-secret",
   };
   const project = {
-    is_system: false,
-    team_id: "team-id",
-    teams: { stripe_customer_id: "customer-id" },
-    social_provider_app_credentials: [credentials],
+    projectId: "project-id",
+    isSystemProject: false,
+    teamId: "team-id",
+    stripeCustomerId: "customer-id",
   };
   const post: Post = {
     id: "post-id",
@@ -62,9 +62,8 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
     type: "image",
     position: 0,
   };
-  const projectSingle = mock(async () => ({ data: project, error: null }));
-  const projectEq = mock(() => ({ single: projectSingle }));
-  const projectSelect = mock((_selection: string) => ({ eq: projectEq }));
+  const credentialsEq = mock(async () => ({ data: [credentials], error: null }));
+  const credentialsSelect = mock((_selection: string) => ({ eq: credentialsEq }));
   const updatedSingle = mock(async (): Promise<{ data: (Post & { status: string }) | null; error: { message: string } | null }> => ({
     data: { ...post, status: "processed" },
     error: null,
@@ -75,7 +74,7 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
   const update = mock(() => ({ eq: updatedEq }));
   const insertResults = mock((_results: unknown[]) => ({ select: async () => ({ data: [], error: null }) }));
   const from = mock((table: string) => {
-    if (table === "projects") return { select: projectSelect };
+    if (table === "social_provider_app_credentials") return { select: credentialsSelect };
     if (table === "social_posts") return { update };
     if (table === "social_post_results") return { insert: insertResults };
     throw new Error(`Unexpected table: ${table}`);
@@ -113,13 +112,14 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
   let run: (payload: { index: number; post: Post }) => Promise<unknown>;
   beforeAll(async () => {
     const { processPost } = await import("../process-post");
-    run = (processPost as unknown as { run: typeof run }).run;
+    const task = processPost as unknown as { run: (payload: import("../process-post").ProcessPostPayload) => Promise<unknown> };
+    run = (payload) => task.run({ ...payload, project });
   });
   beforeEach(() => {
     process.env.ZENITH_MEDIA_PERCENTAGE = "0";
     delete process.env.MEDIA_SERVER_REDIS_URL;
     for (const fn of [
-      projectSingle, projectEq, projectSelect, updatedSingle, updatedOrder,
+      credentialsEq, credentialsSelect, updatedSingle, updatedOrder,
       updatedSelect, updatedEq, update, from, getKey, batchTriggerAndWait,
       triggerAndWait, trigger, batchTrigger, addTags, logError, logWarn, waitFor,
       enqueueCleanup,
@@ -352,7 +352,7 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
   for (const isSystem of [true, false]) {
     for (const story of [false, true]) {
       test(`${story ? "sequential stories" : "normal batch"} preserves is_system=${isSystem} and project credentials`, async () => {
-        project.is_system = isSystem;
+        project.isSystemProject = isSystem;
         const input: Post = {
           ...post,
           social_post_media: story ? [{
@@ -372,13 +372,9 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
         expect(logError).not.toHaveBeenCalled();
         expect(getKey).toHaveBeenCalledWith({ keyId: post.api_key });
         expect(waitFor).not.toHaveBeenCalled();
-        expect(from.mock.calls).toEqual([["projects"], ["social_posts"]]);
-        expect(projectSelect).toHaveBeenCalledTimes(1);
-        const selection = projectSelect.mock.calls[0];
-        expect(selection[0]).toMatch(/\*/);
-        expect(selection[0]).toContain("social_provider_app_credentials");
-        expect(projectEq).toHaveBeenCalledWith("id", post.project_id);
-        expect(projectSingle).toHaveBeenCalledTimes(1);
+        expect(from.mock.calls).toEqual([["social_provider_app_credentials"], ["social_posts"]]);
+        expect(credentialsSelect).toHaveBeenCalledWith("provider,app_id,app_secret");
+        expect(credentialsEq).toHaveBeenCalledWith("project_id", post.project_id);
         const tagRequestOptions = {
           retry: {
             maxAttempts: 3,
@@ -390,7 +386,7 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
         };
         expect(addTags.mock.calls).toEqual([
           [[post.id, post.project_id, "media-processing-backend:trigger"], tagRequestOptions],
-          [project.team_id, tagRequestOptions],
+          [project.teamId, tagRequestOptions],
         ]);
         expect(update).toHaveBeenCalledWith({ status: "processed" });
         expect(updatedEq).toHaveBeenCalledWith("id", post.id);
@@ -419,8 +415,8 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
             isSystemProject: isSystem,
             appCredentials: credentials,
             projectId: post.project_id,
-            teamId: project.team_id,
-            stripeCustomerId: project.teams.stripe_customer_id,
+            teamId: project.teamId,
+            stripeCustomerId: project.stripeCustomerId,
             account: { id: `account-${index + 1}` },
             media: story ? [medium] : [],
             platformConfig: story ? { placement: "stories" } : {},

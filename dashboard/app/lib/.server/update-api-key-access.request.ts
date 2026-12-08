@@ -16,7 +16,9 @@ type UpdateAPIKeyAccessParams = {
 export async function updateAPIKeyAccess(
   params: UpdateAPIKeyAccessParams,
   supabaseServiceRole: SupabaseClient<Database>,
+  { retryOnError = false } = {},
 ) {
+  const failures: unknown[] = [];
   console.log(
     `${params.enabled ? "Enabling" : "Disabling"} API keys for ${
       params.stripeCustomerId
@@ -38,6 +40,8 @@ export async function updateAPIKeyAccess(
       .single();
 
     if (_team.error || !_team.data) {
+      if (retryOnError)
+        throw _team.error ?? new Error("No Stripe team for key access update");
       console.error(
         `Failed to find team for customer ${params.stripeCustomerId}:`,
         _team.error,
@@ -110,6 +114,7 @@ export async function updateAPIKeyAccess(
     .eq("team_id", team.id);
 
   if (projects.error) {
+    if (retryOnError) throw projects.error;
     console.error(
       `Failed to find projects for team ${team.id}:`,
       projects.error,
@@ -184,6 +189,7 @@ export async function updateAPIKeyAccess(
       }
     } catch (error) {
       console.error(`Error processing project ${project.id}:`, error);
+      failures.push(error);
     }
   }
 
@@ -243,6 +249,9 @@ export async function updateAPIKeyAccess(
       }
     } catch (error) {
       console.error(`Error processing project ${project.id}:`, error);
+      failures.push(error);
     }
   }
+  if (retryOnError && failures.length)
+    throw new AggregateError(failures, "Failed to update API key access");
 }

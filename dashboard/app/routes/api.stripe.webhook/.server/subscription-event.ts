@@ -2,9 +2,8 @@ import { updateAPIKeyAccess } from "~/lib/.server/update-api-key-access.request"
 import { stripe } from "~/lib/.server/stripe";
 
 import { trackSubscriptionLifecycle } from "./subscription-lifecycle-tracking";
+import { syncTeamEntitlement } from "~/lib/.server/quickstart-x-entitlements";
 import { syncTeamUsageLimitOnUpgrade } from "./sync-usage-limit";
-import { syncXEntitlements } from "~/lib/.server/quickstart-x-entitlements";
-import { resolveTeam } from "./subscription-lifecycle-tracking";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Stripe } from "stripe";
@@ -18,32 +17,54 @@ export async function handleSubscriptionEvent(
   supabaseServiceRole: SupabaseClient<Database>,
 ) {
   const subscription = event.data.object;
-  const customerId = subscription.customer as string;
-  // Retried events can contain a delinquent status from before payment recovery.
-  const currentSubscription = await stripe.subscriptions.retrieve(
-    subscription.id,
-  );
-  const isSubscriptionActive =
-    currentSubscription.status === "active" ||
-    currentSubscription.status === "trialing";
-
-  // Toggle API key access based on the current Stripe subscription status.
-  await updateAPIKeyAccess(
-    {
-      stripeCustomerId: customerId,
-      enabled: isSubscriptionActive,
-    },
-    supabaseServiceRole,
-  );
-
-  // Unlike analytics, entitlement synchronization must be retried on failure.
-  // Refresh from Stripe rather than applying possibly out-of-order event data.
-  if (isSubscriptionActive) {
-    const team = await resolveTeam(currentSubscription, supabaseServiceRole);
+  const customerId =
+    typeof subscription.customer === "string"
+      ? subscription.customer
+      : subscription.customer.id;
+  // Access depends only on current Stripe status, never the credit catalog.
+  const access = async () => {
+    const [active, trialing] = await Promise.all([
+      stripe.subscriptions.list({
+        customer: customerId,
+        status: "active",
+        limit: 1,
+      }),
+      stripe.subscriptions.list({
+        customer: customerId,
+        status: "trialing",
+        limit: 1,
+      }),
+    ]);
+    await updateAPIKeyAccess(
+      {
+        stripeCustomerId: customerId,
+        enabled: active.data.length > 0 || trialing.data.length > 0,
+      },
+      supabaseServiceRole,
+      { retryOnError: true },
+    );
+  };
+  const credits = async () => {
+    const { data: team, error } = await supabaseServiceRole
+      .from("teams")
+      .select("id")
+      .eq("stripe_customer_id", customerId)
+      .maybeSingle();
+    if (error) throw error;
     if (!team)
-      throw new Error("Cannot resolve team for X entitlement synchronization");
-    await syncXEntitlements(supabaseServiceRole, stripe, team.id, customerId);
-  }
+      throw new Error("Cannot resolve team for entitlement synchronization");
+    await syncTeamEntitlement(
+      supabaseServiceRole,
+      stripe,
+      team.id,
+      customerId,
+      { syncLegacyX: true },
+    );
+  };
+  const results = await Promise.allSettled([access(), credits()]);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
+  );
 
   // Lifecycle analytics. Best-effort: never let a tracking failure break the
   // Unkey side effect above or the webhook response.
@@ -63,4 +84,10 @@ export async function handleSubscriptionEvent(
       console.error("Failed to sync team usage limit on upgrade:", error);
     }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length)
+    throw new AggregateError(
+      failures,
+      "Stripe access and entitlement sync failed",
+    );
 }

@@ -25,6 +25,7 @@ import { Database } from "../supabase.types";
 import { extractPlatformError } from "./platform-error";
 import { resolveMediaProcessingBackend } from "../media/media-processing-backend";
 import { reserveXPublication } from "../usage/quickstart-x-publication";
+import { reserveShadowCredit } from "../usage/credit-allocations";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -38,25 +39,21 @@ const createPostClient = ({
   platformName,
   appCredentials,
   useSupabaseMedia = false,
+  reserveX,
 }: {
   platformName: string;
   appCredentials: PlatformAppCredentials;
   useSupabaseMedia?: boolean;
+  reserveX?: (
+    postId: string,
+    accountId: string,
+    text: string,
+    hasLink: boolean,
+  ) => ReturnType<typeof reserveXPublication>;
 }): PostClient => {
   switch (platformName) {
     case "x":
-      return new TwitterPostClient(
-        appCredentials,
-        (postId, accountId, text, hasLink) =>
-          reserveXPublication(
-            supabaseClient,
-            stripe,
-            postId,
-            accountId,
-            text,
-            hasLink,
-          ),
-      );
+      return new TwitterPostClient(appCredentials, reserveX);
     case "instagram":
       return new InstagramPostClient(appCredentials);
     case "facebook":
@@ -227,6 +224,19 @@ export const postToPlatform = task({
       projectId,
     } = payload;
     const media = inputMedia.map((medium) => ({ ...medium, postId }));
+    const scope = {
+      teamId,
+      postId,
+      accountId: account.id,
+      slot:
+        platformConfig &&
+        "placement" in platformConfig &&
+        platformConfig.placement === "stories" &&
+        media[0]
+          ? `story:${media[0].id}`
+          : "post",
+    };
+    let shadow: Awaited<ReturnType<typeof reserveShadowCredit>> = null;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -242,6 +252,38 @@ export const postToPlatform = task({
         platformName: platform,
         appCredentials,
         useSupabaseMedia: platform === "tiktok" && isSystemProject === false,
+        reserveX: async (xPost, accountId, text, hasLink) => {
+          const legacy = await reserveXPublication(
+            supabaseClient,
+            stripe,
+            { teamId, stripeCustomerId, isSystemProject },
+            xPost,
+            accountId,
+            text,
+            hasLink,
+          );
+          if (legacy && "replay" in legacy) return legacy;
+          const credit = await reserveShadowCredit(
+            supabaseClient,
+            scope,
+            hasLink,
+          );
+          if (!credit) return legacy;
+          return {
+            async transition(state, result) {
+              if (state === "submitting") {
+                await legacy?.transition(state, result);
+                await credit.transition(state, result);
+              } else {
+                try {
+                  await legacy?.transition(state, result);
+                } finally {
+                  await credit.transition(state, result);
+                }
+              }
+            },
+          };
+        },
       });
 
       // Each PostClient declares which media types it can publish (e.g.
@@ -316,6 +358,10 @@ export const postToPlatform = task({
         }
       }
 
+      if (platform !== "x") {
+        shadow = await reserveShadowCredit(supabaseClient, scope);
+        await shadow?.transition("submitting");
+      }
       postResult = await postClient.post({
         postId,
         account,
@@ -323,6 +369,13 @@ export const postToPlatform = task({
         media: supportedMedia,
         platformConfig,
       });
+      // Other platform clients don't consistently distinguish rejection from
+      // an uncertain submission. Do not release unknown outcomes in shadow.
+      await shadow?.transition(
+        postResult.success ? "consumed" : "ambiguous",
+        postResult,
+      );
+      shadow = null;
 
       if (postResult.success && !postResult.details?.x_quota_replay) {
         try {
@@ -347,6 +400,7 @@ export const postToPlatform = task({
         }
       }
     } catch (error) {
+      await shadow?.transition("ambiguous");
       logger.error("Failed Processing Platform Post", {
         error: extractPlatformError(error).message,
       });
@@ -391,7 +445,7 @@ export const postToPlatform = task({
       logger.error("Failed to insert post result", { insertResultError });
     } else {
       if (insertedPostResult.success) {
-        void idempotencyKeys
+        await idempotencyKeys
           .create(["increment-team-usage", insertedPostResult.id], {
             scope: "global",
           })
@@ -399,8 +453,8 @@ export const postToPlatform = task({
             tasks.trigger(
               "increment-team-usage",
               {
-                stripe_customer_id: stripeCustomerId,
                 team_id: teamId,
+                stripe_customer_id: stripeCustomerId,
               },
               {
                 idempotencyKey,
@@ -410,7 +464,6 @@ export const postToPlatform = task({
           )
           .catch((error) => {
             logger.error("Failed to trigger increment team usage", {
-              stripe_customer_id: stripeCustomerId,
               team_id: teamId,
               social_post_result_id: insertedPostResult.id,
               error,

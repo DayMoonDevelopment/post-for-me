@@ -958,6 +958,22 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     expect(teamNotificationsQueryCount).toBe(0);
   });
 
+  test("a manual credit opt-out prevents usage-based upgrade scheduling", async () => {
+    const builder = {
+      select: () => builder,
+      eq: () => builder,
+      maybeSingle: async () => ({ data: { upgradable: false }, error: null }),
+    };
+    mod.supabaseClient.from = mock(() => builder) as any;
+    const list = mock(async () => ({ data: [makeSubscription()] }));
+    mod.stripe.subscriptions.list = list as any;
+
+    await mod.processExceededUsageWindow(makeUsageWindow() as any);
+
+    expect(list).not.toHaveBeenCalled();
+    expect(taskTriggerCalls).toEqual([]);
+  });
+
   test("usage within the scheduled plan's limit and email delivered: no update, no email", async () => {
     mod.supabaseClient.from = fakeSupabaseFrom([
       alertRow({

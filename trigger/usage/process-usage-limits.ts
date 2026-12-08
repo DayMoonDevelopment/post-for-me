@@ -1129,6 +1129,11 @@ export const processExceededUsageWindow = async (
       return;
     }
 
+    const { data: entitlement, error } = await supabaseClient
+      .from("team_entitlements").select("upgradable").eq("team_id", teamId).maybeSingle();
+    if (error) throw error;
+    if (entitlement?.upgradable === false) return;
+
     const eligiblePlan = await getEligibleSubscriptionPlan({
       teamId,
       stripeCustomerId,
@@ -1477,6 +1482,22 @@ export const processUsageLimits = schedules.task({
   run: async () => {
     try {
       logger.info("Starting usage limit processing");
+
+      // An opt-out also applies to pending usage-based schedules, even when
+      // the team isn't currently over its allowance. Never release manual ones.
+      const { data: optedOut, error: optOutError } = await supabaseClient
+        .from("team_entitlements").select("team_id, teams!inner(stripe_customer_id)")
+        .eq("upgradable", false);
+      if (optOutError) throw optOutError;
+      for (const team of optedOut) {
+        if (!team.teams.stripe_customer_id) continue;
+        try {
+          await releaseSchedulesForCustomer({ stripeCustomerId: team.teams.stripe_customer_id,
+            criteria: { mode: "matching", type: SCHEDULE_TYPE.USAGE_BASED_UPGRADE } });
+        } catch (error) {
+          logger.error("Failed to release opted-out team's usage upgrade", { teamId: team.team_id, error });
+        }
+      }
 
       // One fetch, one snapshot: every in-window team at/over the lowest
       // warning threshold. Which bucket a team lands in (strictly over the

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
-import { syncXEntitlements } from "./quickstart-x-entitlements";
+import { syncTeamEntitlement } from "./quickstart-x-entitlements";
 import { resolveProductLimits } from "./product-limits";
 
 describe("vendored dashboard catalog contract", () => {
@@ -16,7 +16,10 @@ describe("vendored dashboard catalog contract", () => {
   function db(error: Error | null = null) {
     const single = vi.fn(async () => ({ data: plan, error }));
     const eq = vi.fn(() => ({ single }));
-    const rpc = vi.fn(async () => ({ data: 7, error: null }));
+    const rpc = vi.fn(async () => ({
+      data: { applied: true, windowId: 7 },
+      error: null,
+    }));
     return {
       client: {
         from: () => ({ select: () => ({ eq }) }),
@@ -80,11 +83,28 @@ describe("vendored dashboard catalog contract", () => {
     } as unknown as Stripe;
     const { client, rpc } = db();
     expect(
-      await syncXEntitlements(client, stripe, "team", "customer"),
-    ).toMatchObject({ windowId: 7, total: 17, links: 2 });
+      await syncTeamEntitlement(client, stripe, "team", "customer"),
+    ).toMatchObject({ entitlement: { total: 17, links: 2 } });
     expect(rpc).toHaveBeenCalledWith(
-      "sync_quickstart_x_window_from_limit",
-      expect.objectContaining({ p_limit_id: "lm_test" }),
+      "sync_team_entitlement",
+      expect.objectContaining({ p_limit_id: "lm_test", p_status: "active" }),
     );
+  });
+
+  it("clears active entitlement when the customer no longer has an active subscription", async () => {
+    const stripe = {
+      subscriptions: {
+        list: async () => ({ data: [{ status: "canceled" }], has_more: false }),
+      },
+    } as unknown as Stripe;
+    const { client, rpc } = db();
+    expect(
+      await syncTeamEntitlement(client, stripe, "team", "customer"),
+    ).toMatchObject({ entitlement: null });
+    expect(rpc).toHaveBeenCalledWith("sync_team_entitlement", {
+      p_team_id: "team",
+      p_status: "inactive",
+      p_observed_at: expect.any(String),
+    });
   });
 });

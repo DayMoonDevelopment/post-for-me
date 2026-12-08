@@ -6,6 +6,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KyselyService } from '../../../kysely/kysely.service';
 import { StripeWebhookService } from './stripe.service';
 import type { StripeSyncService } from './stripe-sync.service';
+import { syncTeamEntitlement } from './team-entitlement';
+
+vi.mock('./team-entitlement', () => ({ syncTeamEntitlement: vi.fn() }));
 
 const STRIPE_SECRET_KEY = 'sk_test_123';
 const STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
@@ -40,15 +43,22 @@ describe('StripeWebhookService', () => {
     configService = buildConfigService(),
     db = {},
     applyEvent = vi.fn().mockResolvedValue(undefined),
+    supabase = {},
   }: {
     configService?: ConfigService;
     db?: unknown;
     applyEvent?: ReturnType<typeof vi.fn>;
+    supabase?: unknown;
   } = {}) {
     const kysely = { db } as unknown as KyselyService;
     const syncService = { applyEvent } as unknown as StripeSyncService;
     return {
-      service: new StripeWebhookService(configService, kysely, syncService),
+      service: new StripeWebhookService(
+        configService,
+        kysely,
+        syncService,
+        supabase as never,
+      ),
       applyEvent,
       db,
     };
@@ -123,6 +133,41 @@ describe('StripeWebhookService', () => {
   });
 
   describe('handleEvent', () => {
+    it('keeps the Stripe mirror independent and retries failed credit sync on subscription events', async () => {
+      const creditDb = {
+        from: () => ({
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: { id: 'team_1' },
+                error: null,
+              }),
+            }),
+          }),
+        }),
+      };
+      const { service, applyEvent, db } = buildService({
+        supabase: { supabaseServiceRole: creditDb },
+      });
+      const event = {
+        type: 'customer.subscription.updated',
+        data: { object: { customer: 'cus_1' } },
+      } as Stripe.Event;
+      vi.mocked(syncTeamEntitlement).mockRejectedValueOnce(
+        new Error('credits unavailable'),
+      );
+      await expect(service.handleEvent(event)).rejects.toThrow(
+        'credits unavailable',
+      );
+      expect(applyEvent).toHaveBeenCalledWith(db, event);
+      expect(syncTeamEntitlement).toHaveBeenCalledWith(
+        creditDb,
+        expect.anything(),
+        'team_1',
+        'cus_1',
+      );
+      await expect(service.handleEvent(event)).resolves.toBeUndefined();
+    });
     it('delegates to the sync service with the kysely db and the event', async () => {
       const db = { marker: 'the-db' };
       const applyEvent = vi.fn().mockResolvedValue(undefined);

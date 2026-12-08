@@ -34,25 +34,84 @@ export type Database = {
   }
   public: {
     Tables: {
+      credit_allocations: {
+        Row: {
+          account_id: string
+          created_at: string
+          id: number
+          operation_key: string
+          owner: string
+          post_id: string
+          provider_post_id: string | null
+          status: string
+          type: string
+          updated_at: string
+          usage_id: number
+        }
+        Insert: {
+          account_id: string
+          created_at?: string
+          id?: never
+          operation_key: string
+          owner: string
+          post_id: string
+          provider_post_id?: string | null
+          status: string
+          type: string
+          updated_at?: string
+          usage_id: number
+        }
+        Update: {
+          account_id?: string
+          created_at?: string
+          id?: never
+          operation_key?: string
+          owner?: string
+          post_id?: string
+          provider_post_id?: string | null
+          status?: string
+          type?: string
+          updated_at?: string
+          usage_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "credit_allocations_usage_id_fkey"
+            columns: ["usage_id"]
+            isOneToOne: false
+            referencedRelation: "team_credit_usage"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       limits: {
         Row: {
           code: string
+          credits: number | null
           id: string
           post_limit: number | null
+          x_credits: number | null
+          x_link_credits: number | null
           x_link_post_limit: number | null
           x_post_limit: number | null
         }
         Insert: {
           code: string
+          credits?: number | null
           id?: string
           post_limit?: number | null
+          x_credits?: number | null
+          x_link_credits?: number | null
           x_link_post_limit?: number | null
           x_post_limit?: number | null
         }
         Update: {
           code?: string
+          credits?: number | null
           id?: string
           post_limit?: number | null
+          x_credits?: number | null
+          x_link_credits?: number | null
           x_link_post_limit?: number | null
           x_post_limit?: number | null
         }
@@ -788,6 +847,101 @@ export type Database = {
           },
         ]
       }
+      team_credit_usage: {
+        Row: {
+          credit_limit: number | null
+          credits_used: number
+          end_at: string
+          id: number
+          start_at: string
+          team_id: string
+          x_credit_limit: number | null
+          x_credits_used: number
+          x_link_credit_limit: number | null
+          x_link_credits_used: number
+        }
+        Insert: {
+          credit_limit?: number | null
+          credits_used?: number
+          end_at: string
+          id?: never
+          start_at: string
+          team_id: string
+          x_credit_limit?: number | null
+          x_credits_used?: number
+          x_link_credit_limit?: number | null
+          x_link_credits_used?: number
+        }
+        Update: {
+          credit_limit?: number | null
+          credits_used?: number
+          end_at?: string
+          id?: never
+          start_at?: string
+          team_id?: string
+          x_credit_limit?: number | null
+          x_credits_used?: number
+          x_link_credit_limit?: number | null
+          x_link_credits_used?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_credit_usage_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      team_entitlements: {
+        Row: {
+          end_at: string | null
+          limit_id: string | null
+          observed_at: string
+          start_at: string | null
+          status: string
+          subscription_id: string | null
+          team_id: string
+          upgradable: boolean
+        }
+        Insert: {
+          end_at?: string | null
+          limit_id?: string | null
+          observed_at: string
+          start_at?: string | null
+          status: string
+          subscription_id?: string | null
+          team_id: string
+          upgradable?: boolean
+        }
+        Update: {
+          end_at?: string | null
+          limit_id?: string | null
+          observed_at?: string
+          start_at?: string | null
+          status?: string
+          subscription_id?: string | null
+          team_id?: string
+          upgradable?: boolean
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_entitlements_limit_id_fkey"
+            columns: ["limit_id"]
+            isOneToOne: false
+            referencedRelation: "limits"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "team_entitlements_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       team_notifications: {
         Row: {
           created_at: string
@@ -1260,6 +1414,17 @@ export type Database = {
         }
         Returns: Json
       }
+      reserve_team_credit: {
+        Args: {
+          p_account_id: string
+          p_has_link: boolean
+          p_owner: string
+          p_post_id: string
+          p_slot: string
+          p_team_id: string
+        }
+        Returns: number
+      }
       sync_quickstart_x_window: {
         Args: {
           p_end_at: string
@@ -1283,6 +1448,18 @@ export type Database = {
         }
         Returns: number
       }
+      sync_team_entitlement: {
+        Args: {
+          p_end_at?: string
+          p_limit_id?: string
+          p_observed_at: string
+          p_start_at?: string
+          p_status: string
+          p_subscription_id?: string
+          p_team_id: string
+        }
+        Returns: boolean
+      }
       transition_quickstart_x_publication: {
         Args: {
           p_id: number
@@ -1290,6 +1467,15 @@ export type Database = {
           p_provider_post_id?: string
           p_result?: Json
           p_state: string
+        }
+        Returns: undefined
+      }
+      transition_team_credit: {
+        Args: {
+          p_id: number
+          p_owner: string
+          p_provider_post_id?: string
+          p_status: string
         }
         Returns: undefined
       }
