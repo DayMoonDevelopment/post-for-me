@@ -69,6 +69,8 @@ export const loader = withSupabase(async (context) => {
   let cancelAt: number | null = null;
   let xUsage: QuickstartXUsage | null = null;
   let xUsageUnavailable = false;
+  const xEnforcementEnabled =
+    process.env.QUICKSTART_X_ENFORCEMENT_ENABLED === "true";
 
   if (team.data.stripe_customer_id) {
     // Fetch the most recent subscription, but ignore statuses we can't update.
@@ -100,7 +102,7 @@ export const loader = withSupabase(async (context) => {
 
       cancelAt = subscription.cancel_at;
 
-      if (hasActiveSubscription) {
+      if (hasActiveSubscription && xEnforcementEnabled) {
         try {
           const { data, error } = await supabase.rpc(
             "get_current_x_credit_usage",
@@ -163,6 +165,7 @@ export const loader = withSupabase(async (context) => {
         pricingTiers,
         xUsage,
         xUsageUnavailable,
+        xEnforcementEnabled,
       };
     }
   }
@@ -194,6 +197,7 @@ export const loader = withSupabase(async (context) => {
     pricingTiers,
     xUsage,
     xUsageUnavailable,
+    xEnforcementEnabled,
   };
 });
 

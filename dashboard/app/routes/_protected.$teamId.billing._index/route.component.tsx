@@ -41,6 +41,7 @@ export function Component() {
     pricingTiers,
     xUsage,
     xUsageUnavailable,
+    xEnforcementEnabled,
   } = useLoaderData<typeof loader>();
 
   const [showAddonDialog, setShowAddonDialog] = useState(false);
@@ -58,7 +59,7 @@ export function Component() {
         </p>
       </div>
 
-      {hasActiveSubscription ? (
+      {hasActiveSubscription && xEnforcementEnabled ? (
         <QuickstartXUsage usage={xUsage} unavailable={xUsageUnavailable} />
       ) : null}
 

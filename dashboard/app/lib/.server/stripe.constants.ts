@@ -46,41 +46,49 @@ export const NEW_PRICING_TIER_PRODUCT_IDS = [
 export const PRICING_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_1K_PRODUCT_ID,
+    limitCode: "pro-1k",
     name: "Pro",
     price: 10,
   },
   {
     productId: STRIPE_PRICING_TIER_2_5K_PRODUCT_ID,
+    limitCode: "pro-2-5k",
     name: "Pro",
     price: 25,
   },
   {
     productId: STRIPE_PRICING_TIER_5K_PRODUCT_ID,
+    limitCode: "pro-5k",
     name: "Pro",
     price: 50,
   },
   {
     productId: STRIPE_PRICING_TIER_10K_PRODUCT_ID,
+    limitCode: "pro-10k",
     name: "Pro",
     price: 75,
   },
   {
     productId: STRIPE_PRICING_TIER_20K_PRODUCT_ID,
+    limitCode: "pro-20k",
     name: "Pro",
     price: 150,
   },
   {
     productId: STRIPE_PRICING_TIER_40K_PRODUCT_ID,
+    limitCode: "pro-40k",
     name: "Pro",
     price: 300,
   },
   {
     productId: STRIPE_PRICING_TIER_100K_PRODUCT_ID,
+    limitCode: "pro-100k",
     name: "Pro",
     price: 500,
   },
   {
     productId: STRIPE_PRICING_TIER_200K_PRODUCT_ID,
+    limitCode: "pro-200k",
     name: "Pro",
     price: 1000,
   },
@@ -91,6 +99,7 @@ export const PRICING_PRODUCTS = [
 export const ENTERPRISE_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_ENTERPRISE_300K_PRODUCT_ID,
+    limitCode: "enterprise-300k",
     name: "Enterprise",
     price: 1500,
   },

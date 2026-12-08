@@ -1,9 +1,11 @@
 import type Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const { catalogFailure } = vi.hoisted(() => ({ catalogFailure: vi.fn() }));
 vi.mock("./pricing-catalog", () => ({
-  getPricingTier: async (id: string) =>
-    [
+  getPricingTier: async (id: string) => {
+    catalogFailure();
+    return [
       { productId: "prod_1k", name: "Pro", posts: 1000, price: 10 },
       {
         productId: "prod_enterprise",
@@ -11,7 +13,8 @@ vi.mock("./pricing-catalog", () => ({
         posts: 300000,
         price: 1500,
       },
-    ].find((tier) => tier.productId === id),
+    ].find((tier) => tier.productId === id);
+  },
 }));
 
 function subscription(productId: string): Stripe.Subscription {
@@ -22,6 +25,7 @@ function subscription(productId: string): Stripe.Subscription {
 }
 
 beforeEach(() => {
+  catalogFailure.mockReset();
   vi.resetModules();
   vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_plans");
   vi.stubEnv("STRIPE_API_PRODUCT_ID", "prod_legacy");
@@ -38,6 +42,25 @@ afterEach(() => {
 });
 
 describe("getSubscriptionPlanInfo", () => {
+  it("keeps feed-authorizing key metadata when the allowance cannot be resolved", async () => {
+    catalogFailure.mockImplementation(() => {
+      throw new Error("Missing limit_code");
+    });
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { getSubscriptionKeyPlanMetadata, getSubscriptionPlanIdentity } =
+      await import("./get-subscription-plan-info");
+    expect(getSubscriptionPlanIdentity(subscription("prod_1k")).isLegacy).toBe(
+      false,
+    );
+    expect(catalogFailure).not.toHaveBeenCalled();
+    expect(
+      await getSubscriptionKeyPlanMetadata(subscription("prod_1k")),
+    ).toEqual({
+      plan_type: "new_pricing",
+      plan_product_id: "prod_1k",
+      plan_name: "Pro",
+    });
+  });
   it("recognizes enterprise as new pricing with its limit and system credentials", async () => {
     const { getSubscriptionPlanInfo } =
       await import("./get-subscription-plan-info");

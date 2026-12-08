@@ -1,7 +1,8 @@
 import type Stripe from "stripe";
 import {
   STRIPE_API_PRODUCT_ID,
-  NEW_PRICING_TIER_PRODUCT_IDS,
+  PRICING_PRODUCTS,
+  ENTERPRISE_PRODUCTS,
 } from "./stripe.constants";
 import { getPricingTier } from "./pricing-catalog";
 
@@ -18,9 +19,9 @@ export type PlanInfo = {
 /**
  * Extract plan information from a Stripe subscription
  */
-export async function getSubscriptionPlanInfo(
+export function getSubscriptionPlanIdentity(
   subscription: Stripe.Subscription | null,
-): Promise<PlanInfo> {
+): PlanInfo {
   if (!subscription) {
     return {
       isLegacy: false,
@@ -39,19 +40,19 @@ export async function getSubscriptionPlanInfo(
       typeof item.price.product === "string"
         ? item.price.product
         : item.price.product.id;
-    if (NEW_PRICING_TIER_PRODUCT_IDS.includes(productId)) {
-      const tier = await getPricingTier(productId);
-      if (tier) {
-        return {
-          isLegacy: false,
-          isNewPricing: true,
-          productId: tier.productId,
-          planName: tier.name,
-          postLimit: tier.posts,
-          price: tier.price,
-          includesSystemCredentials: true,
-        };
-      }
+    const tier = [...PRICING_PRODUCTS, ...ENTERPRISE_PRODUCTS].find(
+      (candidate) => candidate.productId === productId,
+    );
+    if (tier) {
+      return {
+        isLegacy: false,
+        isNewPricing: true,
+        productId: tier.productId,
+        planName: tier.name,
+        postLimit: null,
+        price: tier.price,
+        includesSystemCredentials: true,
+      };
     }
   }
 
@@ -85,4 +86,43 @@ export async function getSubscriptionPlanInfo(
     price: null,
     includesSystemCredentials: false,
   };
+}
+
+export async function getSubscriptionPlanInfo(
+  subscription: Stripe.Subscription | null,
+): Promise<PlanInfo> {
+  const plan = getSubscriptionPlanIdentity(subscription);
+  if (plan.isNewPricing && plan.productId) {
+    const tier = await getPricingTier(plan.productId);
+    return { ...plan, postLimit: tier?.posts ?? null };
+  }
+  return plan;
+}
+
+/** Catalog problems must not omit the plan type used for feed authorization. */
+export async function getSubscriptionKeyPlanMetadata(
+  subscription: Stripe.Subscription,
+): Promise<Record<string, string>> {
+  const plan = getSubscriptionPlanIdentity(subscription);
+  const metadata: Record<string, string> = {
+    plan_type: plan.isNewPricing
+      ? "new_pricing"
+      : plan.isLegacy
+        ? "legacy"
+        : "unknown",
+  };
+  if (plan.productId) metadata.plan_product_id = plan.productId;
+  if (plan.planName) metadata.plan_name = plan.planName;
+  if (plan.isNewPricing && plan.productId) {
+    try {
+      const tier = await getPricingTier(plan.productId);
+      if (tier) metadata.plan_post_limit = String(tier.posts);
+    } catch (error) {
+      console.warn("Could not resolve post allowance for API key metadata", {
+        productId: plan.productId,
+        error,
+      });
+    }
+  }
+  return metadata;
 }

@@ -5,6 +5,11 @@
    general counter and Stripe metering remain unchanged. On Stripe products,
    configure `limit_code` to match `limits.code` (including `legacy` where
    appropriate). The credit catalog does not determine subscription or key access.
+   From `dashboard/`, run `bun run ops/check-stripe-limit-codes.ts` with the
+   target environment's Stripe and Supabase credentials and product IDs. The
+   read-only check reports the expected and actual code for every configured
+   plan, including legacy and enterprise. Fix any mismatches on the Stripe
+   **product** (not its price), then rerun until the check passes.
 2. Deploy the API dispatcher before the posting workers. Drain or re-dispatch old
    jobs that lack project context. Leave `QUICKSTART_X_ENFORCEMENT_ENABLED` unset
    initially: the workers record credits without applying quota caps. Definitive X
@@ -24,7 +29,9 @@
    and deleted source records cannot be recovered. An incomplete import does
    not verify a window. Successful results can resolve uncertain X holds;
    release other holds only after confirming the provider did not publish.
-5. Set `QUICKSTART_X_ENFORCEMENT_ENABLED=true` **on Trigger** only when ready.
+5. Set `QUICKSTART_X_ENFORCEMENT_ENABLED=true` **on Trigger and Dashboard** only
+   when ready. Trigger enforces the caps; Dashboard fetches and displays X
+   usage only with its flag enabled. Keep the two environments in sync.
    New capped periods also start unverified: plan to backfill at renewal before
    allowing capped X publishes in the new window. Missing or unverified quota
    blocks only the affected Quickstart X destination. Turning the flag off

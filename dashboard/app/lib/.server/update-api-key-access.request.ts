@@ -1,7 +1,7 @@
 import { unkey } from "~/lib/.server/unkey";
 import { UNKEY_API_ID } from "~/lib/.server/unkey.constants";
 import { stripe } from "~/lib/.server/stripe";
-import { getSubscriptionPlanInfo } from "./get-subscription-plan-info";
+import { getSubscriptionKeyPlanMetadata } from "./get-subscription-plan-info";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "~/lib/.server/database.types";
@@ -75,7 +75,7 @@ export async function updateAPIKeyAccess(
   }
 
   // Get plan info to add to metadata
-  const planMetadata: Record<string, string> = {};
+  let planMetadata: Record<string, string> = {};
   if (stripeCustomerId) {
     try {
       const subscriptions = await stripe.subscriptions.list({
@@ -85,21 +85,9 @@ export async function updateAPIKeyAccess(
       });
 
       if (subscriptions.data.length > 0) {
-        const planInfo = await getSubscriptionPlanInfo(subscriptions.data[0]);
-        if (planInfo.productId) {
-          planMetadata.plan_product_id = planInfo.productId;
-        }
-        if (planInfo.planName) {
-          planMetadata.plan_name = planInfo.planName;
-        }
-        if (planInfo.postLimit) {
-          planMetadata.plan_post_limit = planInfo.postLimit.toString();
-        }
-        planMetadata.plan_type = planInfo.isNewPricing
-          ? "new_pricing"
-          : planInfo.isLegacy
-            ? "legacy"
-            : "unknown";
+        planMetadata = await getSubscriptionKeyPlanMetadata(
+          subscriptions.data[0],
+        );
       }
     } catch (error) {
       console.error("Error fetching plan info for API key metadata:", error);
