@@ -5,6 +5,7 @@ import { expect, mock } from "bun:test";
 const scenario = process.env.SCENARIO;
 const events = [];
 const sideEffects = [];
+const linkedResults = [];
 const general = scenario === "general";
 const platform = general ? "instagram" : "x";
 const isSystemProject = scenario !== "custom";
@@ -40,10 +41,14 @@ mock.module("@trigger.dev/sdk", () => ({
 }}, wait: { for: async () => {} } }));
 mock.module("@supabase/supabase-js", () => ({ createClient: () => ({
   rpc: (name, args) => ({ abortSignal: async () => {
+    if (name === "link_team_credit_post_result") {
+      linkedResults.push(args.p_result_id);
+      return { error: null };
+    }
     if (name === "reserve_team_credit") {
       events.push("reserve");
       expect(args).toMatchObject({ p_team_id: "team", p_post_id: "post", p_account_id: "account",
-        p_slot: "post", p_has_link: !general && !trimmedLink, p_enforce: !general && isSystemProject });
+        p_slot: "post", p_content_type: "image", p_has_link: !general && !trimmedLink, p_enforce: !general && isSystemProject });
       if (scenario === "quota") return { data: { status: "quota_link", cap: 20, reset_at: "reset" } };
       if (scenario === "lookup-failure") return { error: new Error("database unavailable") };
       if (scenario === "replay") return { data: { status: "consumed", result: {
@@ -75,6 +80,7 @@ const result = await postToPlatform.run({ teamId: "team", projectId: "project", 
     access_token_expires_at: new Date(Date.now() + 30 * 86400_000), social_provider_metadata: { connection_type: "oauth2" } },
   appCredentials: { app_id: "app", app_secret: "secret" }, caption: trimmedLink ? expectedText + " https://example.com" : expectedText,
   media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
+expect(linkedResults).toEqual(!result.success ? [] : [scenario === "replay" ? "old-result" : "new-result"]);
 if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve"]);
   if (scenario === "quota") expect(result.details.x_quota).toEqual({ code: "quota_link", cap: 20, reset_at: "reset" });

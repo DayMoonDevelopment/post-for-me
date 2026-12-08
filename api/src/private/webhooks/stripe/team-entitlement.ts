@@ -5,35 +5,8 @@ import type { Database } from '../../../../supabase';
 
 export class ProductLimitConfigurationError extends Error {}
 
-/** A configured but unknown code is an error, never an uncapped fallback. */
-export async function resolveProductLimits(
-  supabase: SupabaseClient<Database>,
-  metadata: Record<string, string>,
-) {
-  const code = metadata.limit_code;
-  if (!code || code !== code.trim())
-    throw new ProductLimitConfigurationError(
-      'Missing or invalid product limit_code metadata',
-    );
-  const { data, error } = await supabase
-    .from('limits')
-    .select('*')
-    .eq('code', code)
-    .single();
-  if (error && error.code !== 'PGRST116') throw error;
-  if (!data)
-    throw new ProductLimitConfigurationError(
-      `Unknown product limit_code: ${code}`,
-    );
-  return data;
-}
-
 /** Read current Stripe state, never a webhook's potentially stale snapshot. */
-async function resolveTeamEntitlement(
-  stripe: Stripe,
-  customerId: string,
-  supabase: SupabaseClient<Database>,
-) {
+async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
   const subscriptions = await stripe.subscriptions.list({
     customer: customerId,
     status: 'all',
@@ -89,19 +62,6 @@ async function resolveTeamEntitlement(
       'Cannot verify a unique entitlement product',
     );
   const { item, product } = candidates[0];
-  const plan = await resolveProductLimits(supabase, product.metadata);
-  if (
-    product.id === process.env.STRIPE_API_PRODUCT_ID &&
-    plan.x_credits !== null
-  )
-    throw new ProductLimitConfigurationError(
-      'Legacy products must be uncapped',
-    );
-  const limits = {
-    total: plan.x_credits,
-    links: plan.x_link_credits,
-    limitId: plan.id,
-  };
   const start = item.current_period_start;
   const end = item.current_period_end;
   const now = Date.now() / 1000;
@@ -119,7 +79,8 @@ async function resolveTeamEntitlement(
     start: new Date(start * 1000).toISOString(),
     end: new Date(end * 1000).toISOString(),
     status: subscription.status,
-    ...limits,
+    metadata: product.metadata,
+    requireUncapped: product.id === process.env.STRIPE_API_PRODUCT_ID,
   };
 }
 
@@ -132,10 +93,10 @@ export async function syncTeamEntitlement(
   const observedAt = new Date().toISOString();
   let entitlement: Awaited<ReturnType<typeof resolveTeamEntitlement>>;
   try {
-    entitlement = await resolveTeamEntitlement(stripe, customerId, supabase);
+    entitlement = await resolveTeamEntitlement(stripe, customerId);
   } catch (error) {
     if (error instanceof ProductLimitConfigurationError) {
-      const { error: syncError } = await supabase.rpc('sync_team_entitlement', {
+      const { error: syncError } = await supabase.rpc('sync_team_credits', {
         p_team_id: teamId,
         p_status: 'unavailable',
         p_observed_at: observedAt,
@@ -144,7 +105,7 @@ export async function syncTeamEntitlement(
     }
     throw error;
   }
-  const { data, error } = await supabase.rpc('sync_team_entitlement', {
+  const { data, error } = await supabase.rpc('sync_team_credits', {
     p_team_id: teamId,
     p_status: entitlement?.status ?? 'inactive',
     p_observed_at: observedAt,
@@ -152,9 +113,15 @@ export async function syncTeamEntitlement(
       p_subscription_id: entitlement.subscriptionId,
       p_start_at: entitlement.start,
       p_end_at: entitlement.end,
-      p_limit_id: entitlement.limitId,
+      p_credit_code: entitlement.metadata.limit_code,
+      p_credit_version_key: entitlement.metadata.limit_version_key ?? 'v1',
+      p_require_uncapped: entitlement.requireUncapped,
     }),
   });
   if (error) throw error;
-  return { entitlement, applied: data };
+  if (data === 'unavailable')
+    throw new ProductLimitConfigurationError(
+      'Stripe product does not select an eligible credit catalog pair',
+    );
+  return { entitlement, applied: data !== 'stale' };
 }

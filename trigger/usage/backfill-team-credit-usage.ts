@@ -4,6 +4,7 @@ import Stripe from "stripe";
 import twitterText from "twitter-text";
 import { classifyXContent } from "../posting/platforms/twitter-post-client";
 import type { Database, Json } from "../supabase.types";
+import { resolveProductLimits } from "./product-limits";
 import {
   resolveTeamEntitlement,
   syncTeamEntitlement,
@@ -101,12 +102,16 @@ export const backfillTeamCreditUsage = task({
       let unresolved = resume?.team_id === team.id ? resume.unresolved : 0;
       try {
         const customer = team.stripe_customer_id;
-        const entitlement = !customer
-          ? null
-          : dryRun
-            ? await resolveTeamEntitlement(stripe, customer, db)
-            : (await syncTeamEntitlement(db, stripe, team.id, customer))
-                .entitlement;
+        const sync =
+          customer && !dryRun
+            ? await syncTeamEntitlement(db, stripe, team.id, customer)
+            : null;
+        if (sync && !sync.applied)
+          throw new Error("Stale billing observation; retry this team");
+        const entitlement =
+          dryRun && customer
+            ? await resolveTeamEntitlement(stripe, customer)
+            : sync?.entitlement;
         if (!entitlement) {
           reports.push({
             team_id: team.id,
@@ -114,6 +119,11 @@ export const backfillTeamCreditUsage = task({
             unresolved,
           });
           continue;
+        }
+        if (dryRun) {
+          const plan = await resolveProductLimits(db, entitlement.metadata);
+          if (entitlement.requireUncapped && plan.x_credits !== null)
+            throw new Error("Legacy products must be uncapped");
         }
         const { start, end } = entitlement;
         const checkpoint = resume?.team_id === team.id ? resume : undefined;
@@ -127,7 +137,7 @@ export const backfillTeamCreditUsage = task({
         const cutoff = checkpoint?.cutoff ?? new Date().toISOString();
         let cursor = checkpoint?.result_after ?? "";
         const { data: usage, error: usageError } = await db
-          .from("team_credit_usage")
+          .from("team_social_credit_usage")
           .select("id")
           .eq("team_id", team.id)
           .eq("start_at", start)
@@ -155,7 +165,7 @@ export const backfillTeamCreditUsage = task({
             try {
               const account = result.social_provider_connections;
               const post = result.social_posts;
-              const isX = post.projects.is_system && account?.provider === "x";
+              const isX = account?.provider === "x";
               const link = isX
                 ? historicalXLink(
                     result.details,
@@ -202,7 +212,7 @@ export const backfillTeamCreditUsage = task({
                   ? "missing_provider_id"
                   : !account
                     ? "missing_account"
-                    : link === undefined
+                    : post.projects.is_system && link === undefined
                       ? "missing_x_classification"
                       : "recorded";
               }

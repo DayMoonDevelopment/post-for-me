@@ -80,13 +80,19 @@ function supabaseServiceRole({
   const select = vi.fn(() => ({ eq }));
 
   const from = vi.fn((table: string) =>
-    table === "limits"
+    table === "social_credits"
       ? {
           select: () => ({
             eq: (_column: string, code: string) => ({
-              single: async () => ({
-                data: { id: `lm_${code}`, credits: Number(code.slice(5)) },
-                error: null,
+              eq: () => ({
+                single: async () => ({
+                  data: {
+                    code,
+                    version_key: "v1",
+                    credits: Number(code.slice(5)),
+                  },
+                  error: null,
+                }),
               }),
             }),
           }),

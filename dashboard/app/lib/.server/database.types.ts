@@ -34,83 +34,6 @@ export type Database = {
   }
   public: {
     Tables: {
-      credit_allocations: {
-        Row: {
-          account_id: string
-          created_at: string
-          id: number
-          operation_key: string
-          owner: string
-          post_id: string
-          provider_post_id: string | null
-          result: Json | null
-          status: string
-          type: string
-          updated_at: string
-          usage_id: number
-        }
-        Insert: {
-          account_id: string
-          created_at?: string
-          id?: never
-          operation_key: string
-          owner: string
-          post_id: string
-          provider_post_id?: string | null
-          result?: Json | null
-          status: string
-          type: string
-          updated_at?: string
-          usage_id: number
-        }
-        Update: {
-          account_id?: string
-          created_at?: string
-          id?: never
-          operation_key?: string
-          owner?: string
-          post_id?: string
-          provider_post_id?: string | null
-          result?: Json | null
-          status?: string
-          type?: string
-          updated_at?: string
-          usage_id?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "credit_allocations_usage_id_fkey"
-            columns: ["usage_id"]
-            isOneToOne: false
-            referencedRelation: "team_credit_usage"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      limits: {
-        Row: {
-          code: string
-          credits: number | null
-          id: string
-          x_credits: number | null
-          x_link_credits: number | null
-        }
-        Insert: {
-          code: string
-          credits?: number | null
-          id?: string
-          x_credits?: number | null
-          x_link_credits?: number | null
-        }
-        Update: {
-          code?: string
-          credits?: number | null
-          id?: string
-          x_credits?: number | null
-          x_link_credits?: number | null
-        }
-        Relationships: []
-      }
       projects: {
         Row: {
           auth_callback_url: string | null
@@ -171,6 +94,105 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      social_credit_allocations: {
+        Row: {
+          account_id: string
+          content_type: string
+          created_at: string
+          id: number
+          namespace: string
+          operation_key: string
+          owner: string
+          platform: Database["public"]["Enums"]["social_provider"]
+          post_id: string
+          post_result_id: string | null
+          project_type: string
+          provider_post_id: string | null
+          result: Json | null
+          status: string
+          tags: string[]
+          updated_at: string
+          usage_id: number
+        }
+        Insert: {
+          account_id: string
+          content_type: string
+          created_at?: string
+          id?: never
+          namespace?: string
+          operation_key: string
+          owner: string
+          platform: Database["public"]["Enums"]["social_provider"]
+          post_id: string
+          post_result_id?: string | null
+          project_type: string
+          provider_post_id?: string | null
+          result?: Json | null
+          status: string
+          tags?: string[]
+          updated_at?: string
+          usage_id: number
+        }
+        Update: {
+          account_id?: string
+          content_type?: string
+          created_at?: string
+          id?: never
+          namespace?: string
+          operation_key?: string
+          owner?: string
+          platform?: Database["public"]["Enums"]["social_provider"]
+          post_id?: string
+          post_result_id?: string | null
+          project_type?: string
+          provider_post_id?: string | null
+          result?: Json | null
+          status?: string
+          tags?: string[]
+          updated_at?: string
+          usage_id?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "social_credit_allocations_post_result_id_fkey"
+            columns: ["post_result_id"]
+            isOneToOne: false
+            referencedRelation: "social_post_results"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "social_credit_allocations_usage_id_fkey"
+            columns: ["usage_id"]
+            isOneToOne: false
+            referencedRelation: "team_social_credit_usage"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      social_credits: {
+        Row: {
+          code: string
+          credits: number | null
+          version_key: string
+          x_credits: number | null
+          x_link_credits: number | null
+        }
+        Insert: {
+          code: string
+          credits?: number | null
+          version_key: string
+          x_credits?: number | null
+          x_link_credits?: number | null
+        }
+        Update: {
+          code?: string
+          credits?: number | null
+          version_key?: string
+          x_credits?: number | null
+          x_link_credits?: number | null
+        }
+        Relationships: []
       }
       social_post_configurations: {
         Row: {
@@ -708,104 +730,6 @@ export type Database = {
           },
         ]
       }
-      team_credit_usage: {
-        Row: {
-          backfilled_at: string | null
-          credit_limit: number | null
-          credits_used: number
-          end_at: string
-          id: number
-          start_at: string
-          team_id: string
-          x_credit_limit: number | null
-          x_credits_used: number
-          x_link_credit_limit: number | null
-          x_link_credits_used: number
-        }
-        Insert: {
-          backfilled_at?: string | null
-          credit_limit?: number | null
-          credits_used?: number
-          end_at: string
-          id?: never
-          start_at: string
-          team_id: string
-          x_credit_limit?: number | null
-          x_credits_used?: number
-          x_link_credit_limit?: number | null
-          x_link_credits_used?: number
-        }
-        Update: {
-          backfilled_at?: string | null
-          credit_limit?: number | null
-          credits_used?: number
-          end_at?: string
-          id?: never
-          start_at?: string
-          team_id?: string
-          x_credit_limit?: number | null
-          x_credits_used?: number
-          x_link_credit_limit?: number | null
-          x_link_credits_used?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "team_credit_usage_team_id_fkey"
-            columns: ["team_id"]
-            isOneToOne: false
-            referencedRelation: "teams"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      team_entitlements: {
-        Row: {
-          end_at: string | null
-          limit_id: string | null
-          observed_at: string
-          start_at: string | null
-          status: string
-          subscription_id: string | null
-          team_id: string
-          upgradable: boolean
-        }
-        Insert: {
-          end_at?: string | null
-          limit_id?: string | null
-          observed_at: string
-          start_at?: string | null
-          status: string
-          subscription_id?: string | null
-          team_id: string
-          upgradable?: boolean
-        }
-        Update: {
-          end_at?: string | null
-          limit_id?: string | null
-          observed_at?: string
-          start_at?: string | null
-          status?: string
-          subscription_id?: string | null
-          team_id?: string
-          upgradable?: boolean
-        }
-        Relationships: [
-          {
-            foreignKeyName: "team_entitlements_limit_id_fkey"
-            columns: ["limit_id"]
-            isOneToOne: false
-            referencedRelation: "limits"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "team_entitlements_team_id_fkey"
-            columns: ["team_id"]
-            isOneToOne: true
-            referencedRelation: "teams"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
       team_notifications: {
         Row: {
           created_at: string
@@ -849,6 +773,104 @@ export type Database = {
             foreignKeyName: "team_notifications_team_id_fkey"
             columns: ["team_id"]
             isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      team_social_credit_usage: {
+        Row: {
+          backfilled_at: string | null
+          credit_limit: number | null
+          credits_used: number
+          end_at: string
+          id: number
+          start_at: string
+          team_id: string
+          x_credit_limit: number | null
+          x_credits_used: number
+          x_link_credit_limit: number | null
+          x_link_credits_used: number
+        }
+        Insert: {
+          backfilled_at?: string | null
+          credit_limit?: number | null
+          credits_used?: number
+          end_at: string
+          id?: never
+          start_at: string
+          team_id: string
+          x_credit_limit?: number | null
+          x_credits_used?: number
+          x_link_credit_limit?: number | null
+          x_link_credits_used?: number
+        }
+        Update: {
+          backfilled_at?: string | null
+          credit_limit?: number | null
+          credits_used?: number
+          end_at?: string
+          id?: never
+          start_at?: string
+          team_id?: string
+          x_credit_limit?: number | null
+          x_credits_used?: number
+          x_link_credit_limit?: number | null
+          x_link_credits_used?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_social_credit_usage_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      team_social_credits: {
+        Row: {
+          credit_code: string | null
+          credit_version_key: string | null
+          end_at: string | null
+          observed_at: string
+          start_at: string | null
+          status: string
+          subscription_id: string | null
+          team_id: string
+        }
+        Insert: {
+          credit_code?: string | null
+          credit_version_key?: string | null
+          end_at?: string | null
+          observed_at: string
+          start_at?: string | null
+          status: string
+          subscription_id?: string | null
+          team_id: string
+        }
+        Update: {
+          credit_code?: string | null
+          credit_version_key?: string | null
+          end_at?: string | null
+          observed_at?: string
+          start_at?: string | null
+          status?: string
+          subscription_id?: string | null
+          team_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_social_credits_credit_code_credit_version_key_fkey"
+            columns: ["credit_code", "credit_version_key"]
+            isOneToOne: false
+            referencedRelation: "social_credits"
+            referencedColumns: ["code", "version_key"]
+          },
+          {
+            foreignKeyName: "team_social_credits_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: true
             referencedRelation: "teams"
             referencedColumns: ["id"]
           },
@@ -1241,6 +1263,10 @@ export type Database = {
         Returns: boolean
       }
       is_team_member: { Args: { team_id: string }; Returns: boolean }
+      link_team_credit_post_result: {
+        Args: { p_result_id: string }
+        Returns: undefined
+      }
       nanoid: {
         Args: { alphabet?: string; prefix: string; size?: number }
         Returns: string
@@ -1258,6 +1284,7 @@ export type Database = {
       reserve_team_credit: {
         Args: {
           p_account_id: string
+          p_content_type?: string
           p_enforce?: boolean
           p_has_link: boolean
           p_owner: string
@@ -1267,17 +1294,19 @@ export type Database = {
         }
         Returns: Json
       }
-      sync_team_entitlement: {
+      sync_team_credits: {
         Args: {
+          p_credit_code?: string
+          p_credit_version_key?: string
           p_end_at?: string
-          p_limit_id?: string
           p_observed_at: string
+          p_require_uncapped?: boolean
           p_start_at?: string
           p_status: string
           p_subscription_id?: string
           p_team_id: string
         }
-        Returns: boolean
+        Returns: string
       }
       transition_team_credit: {
         Args: {
@@ -1504,4 +1533,3 @@ export const Constants = {
     },
   },
 } as const
-

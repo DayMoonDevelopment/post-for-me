@@ -22,14 +22,16 @@ const { rows, retrieve, single, db } = vi.hoisted(() => {
   }));
   const single = vi.fn(async (code: string) => ({
     data: rows.has(code)
-      ? { id: `lm_${code}`, credits: rows.get(code) }
+      ? { code, version_key: "v1", credits: rows.get(code) }
       : null,
     error: rows.has(code) ? null : new Error("unknown code"),
   }));
   const db = {
     from: () => ({
       select: () => ({
-        eq: (_column: string, code: string) => ({ single: () => single(code) }),
+        eq: (_column: string, code: string) => ({
+          eq: () => ({ single: () => single(code) }),
+        }),
       }),
     }),
   };

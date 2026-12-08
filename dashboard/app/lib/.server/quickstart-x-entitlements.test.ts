@@ -7,25 +7,31 @@ import { resolveProductLimits } from "./product-limits";
 
 describe("vendored dashboard catalog contract", () => {
   const plan = {
-    id: "lm_test",
     code: "test",
+    version_key: "v1",
     credits: 1234,
     x_credits: 17,
     x_link_credits: 2,
   };
-  function db(error: Error | null = null) {
-    const single = vi.fn(async () => ({ data: plan, error }));
-    const eq = vi.fn(() => ({ single }));
+  function db(
+    error: Error | null = null,
+    status = "active",
+    row: typeof plan | null = plan,
+  ) {
+    const single = vi.fn(async () => ({ data: row, error }));
+    const builder = { single, eq: vi.fn(() => builder) };
+    const from = vi.fn(() => ({ select: () => builder }));
     const rpc = vi.fn(async () => ({
-      data: { applied: true, windowId: 7 },
+      data: status,
       error: null,
     }));
     return {
       client: {
-        from: () => ({ select: () => ({ eq }) }),
+        from,
         rpc,
       } as unknown as SupabaseClient<Database>,
-      eq,
+      eq: builder.eq,
+      from,
       rpc,
     };
   }
@@ -38,7 +44,30 @@ describe("vendored dashboard catalog contract", () => {
       }),
     ).toEqual(plan);
     expect(eq).toHaveBeenCalledWith("code", "test");
+    expect(eq).toHaveBeenCalledWith("version_key", "v1");
   });
+  it("rejects an unknown version without falling back to v1", async () => {
+    const { client, eq } = db(null, "active", null);
+    await expect(
+      resolveProductLimits(client, {
+        limit_code: "test",
+        limit_version_key: "v2",
+      }),
+    ).rejects.toThrow("test/v2");
+    expect(eq).toHaveBeenCalledWith("version_key", "v2");
+    expect(eq).not.toHaveBeenCalledWith("version_key", "v1");
+  });
+  it.each(["", " v2", "v2 "])(
+    "rejects an invalid version %j",
+    async (version) => {
+      await expect(
+        resolveProductLimits(db().client, {
+          limit_code: "test",
+          limit_version_key: version,
+        }),
+      ).rejects.toThrow("limit_version_key");
+    },
+  );
   it.each([{}, { limit_code: "" }, { limit_code: " test" }] as Record<
     string,
     string
@@ -54,7 +83,7 @@ describe("vendored dashboard catalog contract", () => {
       }),
     ).rejects.toThrow("unknown code");
   });
-  it("syncs the catalog ID from current Stripe state", async () => {
+  it("passes the Stripe pair to the database without looking up a pin", async () => {
     const now = Math.floor(Date.now() / 1000);
     const subscription = {
       id: "sub",
@@ -77,18 +106,23 @@ describe("vendored dashboard catalog contract", () => {
       products: {
         retrieve: async () => ({
           id: "custom",
-          metadata: { limit_code: "test" },
+          metadata: { limit_code: "test", limit_version_key: "v2" },
         }),
       },
     } as unknown as Stripe;
-    const { client, rpc } = db();
+    const { client, rpc, from } = db();
     expect(
       await syncTeamEntitlement(client, stripe, "team", "customer"),
-    ).toMatchObject({ entitlement: { total: 17, links: 2 } });
+    ).toMatchObject({ entitlement: { subscriptionId: "sub" }, applied: true });
     expect(rpc).toHaveBeenCalledWith(
-      "sync_team_entitlement",
-      expect.objectContaining({ p_limit_id: "lm_test", p_status: "active" }),
+      "sync_team_credits",
+      expect.objectContaining({
+        p_credit_code: "test",
+        p_credit_version_key: "v2",
+        p_status: "active",
+      }),
     );
+    expect(from).not.toHaveBeenCalled();
   });
 
   it("clears active entitlement when the customer no longer has an active subscription", async () => {
@@ -97,11 +131,11 @@ describe("vendored dashboard catalog contract", () => {
         list: async () => ({ data: [{ status: "canceled" }], has_more: false }),
       },
     } as unknown as Stripe;
-    const { client, rpc } = db();
+    const { client, rpc } = db(null, "inactive");
     expect(
       await syncTeamEntitlement(client, stripe, "team", "customer"),
     ).toMatchObject({ entitlement: null });
-    expect(rpc).toHaveBeenCalledWith("sync_team_entitlement", {
+    expect(rpc).toHaveBeenCalledWith("sync_team_credits", {
       p_team_id: "team",
       p_status: "inactive",
       p_observed_at: expect.any(String),

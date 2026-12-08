@@ -6,37 +6,28 @@ const url = process.env.QUICKSTART_X_TEST_DATABASE_URL;
 const db = new Pool({ connectionString: url, max: 20 });
 const suite = url ? describe : describe.skip;
 
-suite('Product limits catalog', () => {
-  let team: string;
-  let small: string;
-  let large: string;
+suite('Versioned credit catalog', () => {
+  let code: string;
 
-  beforeEach(async () => {
+  beforeEach(() => {
     if (
       !url ||
       !['localhost', '127.0.0.1', '[::1]'].includes(new URL(url).hostname)
     )
       throw new Error('Local disposable DB required');
-    team = `test_limits_${randomUUID()}`;
-    await db.query('insert into teams(id,name) values($1,$1)', [team]);
-    const { rows } = await db.query<{ id: string }>(
-      'insert into limits(code,credits,x_credits,x_link_credits) values($1,10,3,1),($2,20,6,2) returning id',
-      [`${team}-small`, `${team}-large`],
-    );
-    [small, large] = rows.map((row) => row.id);
+    code = `test-credits-${randomUUID()}`;
   });
   afterEach(async () => {
-    await db.query('delete from teams where id=$1', [team]);
-    await db.query('delete from limits where id=any($1)', [[small, large]]);
+    if (code)
+      await db.query('delete from social_credits where code=$1', [code]);
   });
   afterAll(async () => {
     await db.end();
   });
 
-  it('generates lm_ IDs and seeds all documented tiers with the configured enterprise X caps', async () => {
-    expect(small).toMatch(/^lm_/);
+  it('seeds v1 tiers with the configured enterprise X caps', async () => {
     const { rows } = await db.query(
-      'select code,credits,x_credits,x_link_credits from limits where code in ($1,$2,$3)',
+      "select code,credits,x_credits,x_link_credits from social_credits where version_key='v1' and code in ($1,$2,$3)",
       ['pro-1k', 'enterprise-300k', 'legacy'],
     );
     expect(rows).toEqual(
@@ -62,9 +53,15 @@ suite('Product limits catalog', () => {
       ]),
     );
   });
-  it('rejects duplicate codes and invalid subset or partial caps', async () => {
+  it('accepts multiple versions but rejects duplicate pairs and invalid caps', async () => {
+    await db.query(
+      "insert into social_credits(code,version_key) values($1,'v1'),($1,'v2')",
+      [code],
+    );
     await expect(
-      db.query('insert into limits(code) values($1)', [`${team}-small`]),
+      db.query("insert into social_credits(code,version_key) values($1,'v1')", [
+        code,
+      ]),
     ).rejects.toThrow();
     for (const caps of [
       [1, 2],
@@ -74,8 +71,8 @@ suite('Product limits catalog', () => {
     ]) {
       await expect(
         db.query(
-          'insert into limits(code,x_credits,x_link_credits) values($1,$2,$3)',
-          [`${team}-invalid`, ...caps],
+          "insert into social_credits(code,version_key,x_credits,x_link_credits) values($1,'invalid',$2,$3)",
+          [code, ...caps],
         ),
       ).rejects.toThrow();
     }
@@ -86,7 +83,9 @@ suite('Product limits catalog', () => {
       await client.query('begin');
       await client.query('set local role authenticated');
       await expect(
-        client.query("insert into limits(code) values('unauthorized')"),
+        client.query(
+          "insert into social_credits(code,version_key) values('unauthorized','v1')",
+        ),
       ).rejects.toMatchObject({ code: '42501' });
     } finally {
       await client.query('rollback');

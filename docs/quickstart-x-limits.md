@@ -37,8 +37,10 @@ fails its quota check. Hitting an X cap does **not** automatically upgrade a pla
 Legacy plans and products linked to an explicitly uncapped catalog record are uncapped. Custom-
 credential projects and other platforms do not use these X caps. Existing
 general post allowances and usage billing still apply. Custom/enterprise X
-limits, when configured, come from `public.limits` via the Stripe product's
-`limit_code` metadata, not the plan price. Missing or unknown codes are configuration
-errors, not unlimited allowances. General-post allowances use the same catalog.
+limits, when configured, come from `public.social_credits` via the Stripe product's
+`limit_code` and optional `limit_version_key` (default `v1`), not the plan price.
+Missing codes and unknown pairs are
+configuration errors, not unlimited allowances. General-post allowances use
+the same catalog.
 
 See [the rollout checklist](team-credit-rollout.md) for deployment prerequisites.

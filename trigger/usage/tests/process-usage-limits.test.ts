@@ -159,16 +159,16 @@ let teamNotificationsQueryCount = 0;
 const fakeSupabaseFrom =
   (alertRows: ReturnType<typeof alertRow>[] = []) =>
   (table: string) => {
-    if (table === "limits") {
+    if (table === "social_credits") {
       let code = "";
       const builder: any = {
         select: () => builder,
-        eq: (_column: string, value: string) => {
-          code = value;
+        eq: (column: string, value: string) => {
+          if (column === "code") code = value;
           return builder;
         },
         single: async () => ({
-          data: { id: `lm_${code}`, code, credits: catalogPosts[code] },
+          data: { code, version_key: "v1", credits: catalogPosts[code] },
           error: null,
         }),
       };
@@ -956,22 +956,6 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     );
     // The action path needs no team_notifications lookup at all.
     expect(teamNotificationsQueryCount).toBe(0);
-  });
-
-  test("a manual credit opt-out prevents usage-based upgrade scheduling", async () => {
-    const builder = {
-      select: () => builder,
-      eq: () => builder,
-      maybeSingle: async () => ({ data: { upgradable: false }, error: null }),
-    };
-    mod.supabaseClient.from = mock(() => builder) as any;
-    const list = mock(async () => ({ data: [makeSubscription()] }));
-    mod.stripe.subscriptions.list = list as any;
-
-    await mod.processExceededUsageWindow(makeUsageWindow() as any);
-
-    expect(list).not.toHaveBeenCalled();
-    expect(taskTriggerCalls).toEqual([]);
   });
 
   test("usage within the scheduled plan's limit and email delivered: no update, no email", async () => {

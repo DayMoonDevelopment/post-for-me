@@ -25,6 +25,7 @@ import { Database } from "../supabase.types";
 import { extractPlatformError } from "./platform-error";
 import { resolveMediaProcessingBackend } from "../media/media-processing-backend";
 import {
+  linkCreditPostResultBestEffort,
   reserveTeamCredit,
   transitionCreditBestEffort,
 } from "../usage/credit-allocations";
@@ -331,6 +332,11 @@ export const postToPlatform = task({
         supabaseClient,
         scope,
         preparedContent?.hasLink,
+        supportedMedia.some((m) => m.type === "video")
+          ? "video"
+          : supportedMedia.some((m) => m.type === "image")
+            ? "image"
+            : "text",
       );
       const publication = {
         postId,
@@ -428,7 +434,10 @@ export const postToPlatform = task({
         .eq("success", true)
         .limit(1);
       if (error) throw error;
-      if (existing?.length) return postResult;
+      if (existing?.length) {
+        await linkCreditPostResultBestEffort(supabaseClient, existing[0].id);
+        return postResult;
+      }
     }
     const { data: insertedPostResult, error: insertResultError } =
       await supabaseClient
@@ -441,6 +450,11 @@ export const postToPlatform = task({
       logger.error("Failed to insert post result", { insertResultError });
     } else {
       if (insertedPostResult.success) {
+        if (insertedPostResult.provider_post_id)
+          await linkCreditPostResultBestEffort(
+            supabaseClient,
+            insertedPostResult.id,
+          );
         await idempotencyKeys
           .create(["increment-team-usage", insertedPostResult.id], {
             scope: "global",

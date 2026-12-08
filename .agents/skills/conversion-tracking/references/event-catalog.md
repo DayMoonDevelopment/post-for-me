@@ -205,7 +205,7 @@ These are **user-lifecycle** events: they fire from in-app route actions (not th
 | `name` | Team display name |
 | `subscription_status` | Stripe subscription status (`active`, `trialing`, `past_due`, `canceled`, …) |
 | `plan_name` | "Pro" for new-pricing tiers, "Legacy Plan" for the old product |
-| `plan_post_limit` | Current plan's `public.limits.post_limit`, resolved via Stripe product `limit_code` (null for legacy/unknown). Upgrade/downgrade comparisons and scheduled-upgrade properties use this same catalog, not hardcoded tier amounts. |
+| `plan_post_limit` | Current plan's `public.social_credits.credits`, resolved via Stripe product `limit_code` and optional `limit_version_key` (defaults to `v1`; null for legacy/unknown). Upgrade/downgrade comparisons and scheduled-upgrade properties use this same catalog, not hardcoded tier amounts. |
 | `plan_price` | Dollar amount of the current plan |
 | `is_active` | `subscription_status` is `active` or `trialing` |
 | `cancel_at_period_end` | Whether the sub is set to cancel at period end |

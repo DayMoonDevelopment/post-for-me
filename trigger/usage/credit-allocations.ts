@@ -26,6 +26,7 @@ export async function reserveTeamCredit(
     quickstartX: boolean;
   },
   hasLink = false,
+  contentType: "image" | "video" | "text" = "text",
 ): Promise<CreditAdmission | null> {
   const enforce =
     scope.quickstartX &&
@@ -40,6 +41,7 @@ export async function reserveTeamCredit(
         p_account_id: scope.accountId,
         p_slot: scope.slot,
         p_has_link: hasLink,
+        p_content_type: contentType,
         p_owner: owner,
         p_enforce: enforce,
       })
@@ -99,6 +101,23 @@ export async function transitionCreditBestEffort(
     logger.warn("Credit transition failed", {
       state,
       postId: result?.post_id,
+      error,
+    });
+  }
+}
+
+export async function linkCreditPostResultBestEffort(
+  db: SupabaseClient<Database>,
+  resultId: string,
+) {
+  try {
+    const { error } = await db
+      .rpc("link_team_credit_post_result", { p_result_id: resultId })
+      .abortSignal(AbortSignal.timeout(2000));
+    if (error) throw error;
+  } catch (error) {
+    logger.warn("Could not link credit allocation to post result", {
+      resultId,
       error,
     });
   }

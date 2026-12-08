@@ -42,7 +42,7 @@ export const NEW_PRICING_TIER_PRODUCT_IDS = [
 // Self-serve pricing tier configuration. Enterprise plans must stay out of
 // checkout and automatic upgrades.
 // Keep product/name/price configuration in sync with Trigger. Post allowances
-// are resolved separately through product limit_code -> public.limits.
+// are resolved separately through the product's credit code/version metadata.
 export const PRICING_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_1K_PRODUCT_ID,

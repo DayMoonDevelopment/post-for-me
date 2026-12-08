@@ -19,15 +19,14 @@ const products = [
   ...ENTERPRISE_PRODUCTS,
 ];
 const db = createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
-const { data: limits, error } = await db
-  .from("limits")
-  .select("code")
+const { data: credits, error } = await db
+  .from("social_credits")
+  .select("code,version_key,x_credits")
   .in(
     "code",
     products.map(({ limitCode }) => limitCode),
   );
 if (error) throw error;
-const catalogCodes = new Set(limits.map(({ code }) => code));
 
 const results = await Promise.all(
   products.map(async ({ productId, limitCode }) => {
@@ -39,17 +38,23 @@ const results = await Promise.all(
     ) {
       problems.push("Product ID is assigned to multiple billing roles");
     }
-    if (!catalogCodes.has(limitCode))
-      problems.push("Expected code missing from limits");
-
     let actual: string | null = null;
+    let version: string | null = null;
     try {
       const product = await stripe.products.retrieve(productId);
       if (product.deleted) problems.push("Stripe product was deleted");
       else {
         actual = product.metadata.limit_code ?? null;
+        version = product.metadata.limit_version_key ?? "v1";
         if (actual !== limitCode)
           problems.push("Incorrect Stripe product limit_code");
+        const plan = credits.find(
+          (row) => row.code === actual && row.version_key === version,
+        );
+        if (!plan)
+          problems.push("Stripe code/version pair missing from social_credits");
+        else if (productId === STRIPE_API_PRODUCT_ID && plan.x_credits !== null)
+          problems.push("Legacy product must select an uncapped pair");
       }
     } catch (error) {
       problems.push(
@@ -60,6 +65,7 @@ const results = await Promise.all(
       productId,
       expected: limitCode,
       actual,
+      version,
       problems: problems.join("; "),
     };
   }),
