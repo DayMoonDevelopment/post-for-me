@@ -8,8 +8,7 @@ import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
-import type { reserveTeamCredit } from "../../usage/credit-allocations";
-import { XQuotaError } from "../../usage/x-quota-error";
+import type { CreditHold } from "../../usage/credit-allocations";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -89,19 +88,18 @@ export class TwitterPostClient extends PostClient {
   #appKey;
   #appSecret;
 
-  constructor(
-    appCredentials: PlatformAppCredentials,
-    private reserve?: (
-      postId: string,
-      accountId: string,
-      text: string,
-      hasLink: boolean,
-    ) => ReturnType<typeof reserveTeamCredit>,
-  ) {
+  constructor(appCredentials: PlatformAppCredentials) {
     super(appCredentials);
 
     this.#appKey = appCredentials.app_id;
     this.#appSecret = appCredentials.app_secret;
+  }
+
+  prepareContent(caption: string, account: SocialAccount) {
+    return classifyXContent(
+      caption,
+      !!account.social_provider_metadata?.has_platform_premium,
+    );
   }
 
   async refreshAccessToken(
@@ -142,29 +140,21 @@ export class TwitterPostClient extends PostClient {
     caption,
     media,
     platformConfig,
+    preparedContent,
+    creditHold,
   }: {
     postId: string;
     account: SocialAccount;
     caption: string;
     media: PostMedia[];
     platformConfig: TwitterConfiguration;
+    preparedContent?: ReturnType<typeof classifyXContent>;
+    creditHold?: CreditHold | null;
   }) {
-    let reservation: Awaited<ReturnType<typeof reserveTeamCredit>> = null;
     let submitted = false;
     try {
-      const { text, trimmed, hasLink } = classifyXContent(
-        caption,
-        !!account.social_provider_metadata?.has_platform_premium,
-      );
-      // Reserve before any X media upload. Text is exactly the string sent below.
-      reservation =
-        (await this.reserve?.(postId, account.id, text, hasLink)) ?? null;
-      if (reservation && "replay" in reservation) {
-        return {
-          ...reservation.replay,
-          details: { ...reservation.replay.details, x_quota_replay: true },
-        };
-      }
+      const { text, trimmed } =
+        preparedContent ?? this.prepareContent(caption, account);
       const isOAuth2 =
         account.social_provider_metadata?.connection_type === "oauth2";
 
@@ -235,8 +225,7 @@ export class TwitterPostClient extends PostClient {
         postRequest: postPayload,
       });
 
-      if (reservation && "transition" in reservation)
-        await reservation.transition("submitting");
+      await creditHold?.transition("submitting");
       submitted = true;
       const tweet = await twitterClient.v2.tweet(postPayload);
 
@@ -257,9 +246,9 @@ export class TwitterPostClient extends PostClient {
           responses: this.responses,
         },
       };
-      if (reservation && "transition" in reservation) {
+      if (creditHold) {
         try {
-          await reservation.transition("consumed", result);
+          await creditHold.transition("consumed", result);
         } catch {
           // Never turn a known success into a failure or release its hold. The
           // saved success/provider ID allows the backfill to reconcile it later.
@@ -268,7 +257,7 @@ export class TwitterPostClient extends PostClient {
       }
       return result;
     } catch (error) {
-      if (reservation && "transition" in reservation) {
+      if (creditHold) {
         const definitive =
           !submitted ||
           (typeof error.code === "number" &&
@@ -276,7 +265,7 @@ export class TwitterPostClient extends PostClient {
             error.code < 500 &&
             error.code !== 408);
         try {
-          await reservation.transition(definitive ? "released" : "ambiguous");
+          await creditHold.transition(definitive ? "released" : "ambiguous");
         } catch {
           /* Retain the durable hold when the database cannot confirm release. */
         }
@@ -298,17 +287,15 @@ export class TwitterPostClient extends PostClient {
         error_message: `Failed to post to Twitter: ${error.message}`,
         details: {
           error,
-          ...(error instanceof XQuotaError
-            ? { x_quota: error.details }
-            : this.reserve
-              ? {
-                  x_quota: {
-                    code: submitted
-                      ? "publication_pending_reconciliation"
-                      : "quota_or_publication_failure",
-                  },
-                }
-              : {}),
+          ...(preparedContent
+            ? {
+                x_quota: {
+                  code: submitted
+                    ? "publication_pending_reconciliation"
+                    : "quota_or_publication_failure",
+                },
+              }
+            : {}),
           requests: this.requests,
           responses: this.responses,
         },

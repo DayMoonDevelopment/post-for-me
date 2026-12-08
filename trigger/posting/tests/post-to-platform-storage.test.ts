@@ -52,6 +52,7 @@ if (!process.env.PFM_PLATFORM_STORAGE_TEST_CHILD) {
       [`${name}PostClient`]: class {
         supportedMediaTypes = ["image", "video"];
         post = post;
+        prepareContent(caption: string) { return { text: caption, trimmed: false, hasLink: false }; }
         constructor(...args: unknown[]) { constructed(file, ...args); }
       },
     }));
@@ -133,11 +134,7 @@ if (!process.env.PFM_PLATFORM_STORAGE_TEST_CHILD) {
       input.account.provider = "tiktok";
       expect((await run(input)).success).toBe(true);
       expect(from.mock.calls.some(([table]) => table === "projects")).toBe(false);
-      if (platform === "x") {
-        expect(constructed).toHaveBeenCalledWith("twitter", credentials, expect.any(Function));
-      } else {
-        expect(constructed).toHaveBeenCalledWith(platform, credentials);
-      }
+      expect(constructed).toHaveBeenCalledWith(platform === "x" ? "twitter" : platform, credentials);
       expect(post).toHaveBeenCalledTimes(1);
     });
   }

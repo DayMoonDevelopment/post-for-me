@@ -28,6 +28,8 @@ import {
   reserveTeamCredit,
   transitionCreditBestEffort,
 } from "../usage/credit-allocations";
+import type { CreditHold } from "../usage/credit-allocations";
+import { XQuotaError } from "../usage/x-quota-error";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -41,21 +43,14 @@ const createPostClient = ({
   platformName,
   appCredentials,
   useSupabaseMedia = false,
-  reserveX,
 }: {
   platformName: string;
   appCredentials: PlatformAppCredentials;
   useSupabaseMedia?: boolean;
-  reserveX?: (
-    postId: string,
-    accountId: string,
-    text: string,
-    hasLink: boolean,
-  ) => ReturnType<typeof reserveTeamCredit>;
 }): PostClient => {
   switch (platformName) {
     case "x":
-      return new TwitterPostClient(appCredentials, reserveX);
+      return new TwitterPostClient(appCredentials);
     case "instagram":
       return new InstagramPostClient(appCredentials);
     case "facebook":
@@ -239,7 +234,7 @@ export const postToPlatform = task({
           ? `story:${media[0].id}`
           : "post",
     };
-    let shadow: Awaited<ReturnType<typeof reserveTeamCredit>> = null;
+    let generalHold: CreditHold | null = null;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -255,12 +250,6 @@ export const postToPlatform = task({
         platformName: platform,
         appCredentials,
         useSupabaseMedia: platform === "tiktok" && isSystemProject === false,
-        reserveX: (xPost, accountId, _text, hasLink) =>
-          reserveTeamCredit(
-            supabaseClient,
-            { ...scope, postId: xPost, accountId },
-            hasLink,
-          ),
       });
 
       // Each PostClient declares which media types it can publish (e.g.
@@ -335,25 +324,46 @@ export const postToPlatform = task({
         }
       }
 
-      if (platform !== "x") {
-        shadow = await reserveTeamCredit(supabaseClient, scope);
-        await transitionCreditBestEffort(shadow, "submitting");
-      }
-      postResult = await postClient.post({
+      const twitter =
+        postClient instanceof TwitterPostClient ? postClient : null;
+      const preparedContent = twitter?.prepareContent(caption, account);
+      const admission = await reserveTeamCredit(
+        supabaseClient,
+        scope,
+        preparedContent?.hasLink,
+      );
+      const publication = {
         postId,
         account,
         caption,
         media: supportedMedia,
         platformConfig,
-      });
-      // Other platform clients don't consistently distinguish rejection from
-      // an uncertain submission. Do not release unknown outcomes in shadow.
-      await transitionCreditBestEffort(
-        shadow,
-        postResult.success ? "consumed" : "ambiguous",
-        postResult,
-      );
-      shadow = null;
+      };
+      if (admission && "replay" in admission) {
+        postResult = {
+          ...admission.replay,
+          details: { ...admission.replay.details, x_quota_replay: true },
+        };
+      } else if (twitter) {
+        // X owns the submission boundary so it can distinguish a failed upload
+        // or definitive rejection from an uncertain provider outcome.
+        postResult = await twitter.post({
+          ...publication,
+          preparedContent,
+          creditHold: admission,
+        });
+      } else {
+        generalHold = admission;
+        await transitionCreditBestEffort(generalHold, "submitting");
+        postResult = await postClient.post(publication);
+        // Other clients don't consistently distinguish rejection from uncertainty.
+        await transitionCreditBestEffort(
+          generalHold,
+          postResult.success ? "consumed" : "ambiguous",
+          postResult,
+        );
+        generalHold = null;
+      }
 
       if (postResult.success && !postResult.details?.x_quota_replay) {
         try {
@@ -378,12 +388,20 @@ export const postToPlatform = task({
         }
       }
     } catch (error) {
-      await transitionCreditBestEffort(shadow, "ambiguous");
+      await transitionCreditBestEffort(generalHold, "ambiguous");
       logger.error("Failed Processing Platform Post", {
         error: extractPlatformError(error).message,
       });
 
-      if (!postResult) {
+      if (error instanceof XQuotaError) {
+        postResult = {
+          provider_connection_id: account.id,
+          success: false,
+          error_message: `Failed to post to Twitter: ${error.message}`,
+          post_id: postId,
+          details: { x_quota: error.details },
+        };
+      } else if (!postResult) {
         postResult = {
           provider_connection_id: account.id,
           success: false,

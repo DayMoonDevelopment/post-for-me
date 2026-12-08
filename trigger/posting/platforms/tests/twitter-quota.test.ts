@@ -4,52 +4,105 @@ const harness = String.raw`
 import { expect, mock } from "bun:test";
 const scenario = process.env.SCENARIO;
 const events = [];
+const sideEffects = [];
+const general = scenario === "general";
+const platform = general ? "instagram" : "x";
+const isSystemProject = scenario !== "custom";
+const trimmedLink = scenario === "trimmed-link";
+const expectedText = trimmedLink ? "a".repeat(280) : "example.com";
+process.env.QUICKSTART_X_ENFORCEMENT_ENABLED = "true";
 console.error = () => {};
-const tweet = mock(async () => {
+const tweet = mock(async ({ text }) => {
   events.push("tweet");
+  expect(text).toBe(expectedText);
   if (scenario === "timeout") throw new Error("timeout");
   if (scenario === "rejected") throw Object.assign(new Error("rejected"), { code: 403 });
   if (scenario === "server-error") throw Object.assign(new Error("server"), { code: 503 });
   return { data: { id: "provider-id" } };
 });
 mock.module("twitter-api-v2", () => ({ TwitterApi: class { v2 = { tweet }; } }));
-mock.module("@trigger.dev/sdk", () => ({ logger: { warn: () => {} }, tasks: { triggerAndWait: async () => {
+mock.module("../instagram-post-client.ts", () => ({ InstagramPostClient: class {
+  supportedMediaTypes = ["image"];
+  async post({ postId, account }) {
+    events.push("publish");
+    return { success: true, post_id: postId, provider_connection_id: account.id, provider_post_id: "provider-id" };
+  }
+} }));
+mock.module("stripe", () => ({ default: class { billing = { meterEvents: { create: async () => { sideEffects.push("meter"); } } }; } }));
+mock.module("@trigger.dev/sdk", () => ({
+  task: (definition) => definition,
+  tags: { add: async () => {} },
+  idempotencyKeys: { create: async () => "key" },
+  logger: { warn: () => {}, info: () => {}, error: () => {} },
+  tasks: { trigger: async (id) => { sideEffects.push(id); }, triggerAndWait: async () => {
   events.push("upload"); if (scenario === "upload-failure") throw new Error("upload failed");
   return { ok: true, output: { success: true, mediaId: "media-id" } };
 }}, wait: { for: async () => {} } }));
-const { TwitterPostClient } = await import("../twitter-post-client.ts");
-const { XQuotaError } = await import("../../../usage/x-quota-error.ts");
-const reserve = async (post, account, text, hasLink) => {
-  events.push("reserve"); expect(text).toBe("example.com"); expect(hasLink).toBe(true);
-  if (scenario === "quota") throw new XQuotaError({ code: "quota_link", cap: 20, reset_at: "reset" });
-  if (scenario === "lookup-failure") throw new Error("Stripe unavailable");
-  if (scenario === "replay") return { replay: { success: true, post_id: post, provider_connection_id: account, provider_post_id: "known-id" } };
-  return { transition: async (state, result) => {
-    events.push(state);
-    if (state === "consumed") { expect(result.provider_post_id).toBe("provider-id"); if (scenario === "finalize-failure") throw new Error("DB down"); }
-  }};
-};
-const client = new TwitterPostClient({ app_id: "app", app_secret: "secret" }, reserve);
-const result = await client.post({ postId: "post", account: { id: "account", access_token: "token", social_provider_metadata: { connection_type: "oauth2" } },
-  caption: "example.com", media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
+mock.module("@supabase/supabase-js", () => ({ createClient: () => ({
+  rpc: (name, args) => ({ abortSignal: async () => {
+    if (name === "reserve_team_credit") {
+      events.push("reserve");
+      expect(args).toMatchObject({ p_team_id: "team", p_post_id: "post", p_account_id: "account",
+        p_slot: "post", p_has_link: !general && !trimmedLink, p_enforce: !general && isSystemProject });
+      if (scenario === "quota") return { data: { status: "quota_link", cap: 20, reset_at: "reset" } };
+      if (scenario === "lookup-failure") return { error: new Error("database unavailable") };
+      if (scenario === "replay") return { data: { status: "consumed", result: {
+        success: true, post_id: "post", provider_connection_id: "account", provider_post_id: "known-id" } } };
+      return { data: { status: "admitted", id: 7 } };
+    }
+    expect(name).toBe("transition_team_credit");
+    expect(args.p_id).toBe(7);
+    events.push(args.p_status);
+    if (args.p_status === "consumed") {
+      expect(args.p_provider_post_id).toBe("provider-id");
+      if (scenario === "finalize-failure") return { error: new Error("database unavailable") };
+    }
+    return { error: null };
+  } }),
+  from: (table) => {
+    const existing = { eq: () => existing, limit: async () => ({ data: [{ id: "old-result" }] }) };
+    return {
+      select: () => existing,
+      insert: (result) => table === "social_post_results"
+        ? { select: () => ({ single: async () => ({ data: { ...result, id: "new-result" } }) }) }
+        : Promise.resolve({ error: null }),
+    };
+  },
+}) }));
+const { postToPlatform } = await import("../../post-to-platform.ts");
+const result = await postToPlatform.run({ teamId: "team", projectId: "project", stripeCustomerId: "customer", isSystemProject,
+  platform, postId: "post", account: { id: "account", provider: platform, access_token: "token",
+    access_token_expires_at: new Date(Date.now() + 30 * 86400_000), social_provider_metadata: { connection_type: "oauth2" } },
+  appCredentials: { app_id: "app", app_secret: "secret" }, caption: trimmedLink ? expectedText + " https://example.com" : expectedText,
+  media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
 if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve"]);
   if (scenario === "quota") expect(result.details.x_quota).toEqual({ code: "quota_link", cap: 20, reset_at: "reset" });
+  if (scenario === "lookup-failure") expect(result.details.x_quota.code).toBe("quota_unavailable");
 } else if (scenario === "replay") {
   expect(result.success).toBe(true); expect(result.provider_post_id).toBe("known-id");
   expect(result.details.x_quota_replay).toBe(true); expect(events).toEqual(["reserve"]);
+  expect(sideEffects).toEqual([]);
 } else if (scenario === "upload-failure") {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve", "upload", "released"]);
 } else if (["timeout", "server-error", "rejected"].includes(scenario)) {
   expect(result.success).toBe(false);
   expect(events).toEqual(["reserve", "upload", "submitting", "tweet", scenario === "rejected" ? "released" : "ambiguous"]);
+} else if (general) {
+  expect(result.success).toBe(true);
+  expect(events).toEqual(["reserve", "submitting", "publish", "consumed"]);
+  expect(sideEffects).toEqual(["meter", "increment-team-usage", "process-webhooks"]);
 } else {
   expect(result.success).toBe(true); expect(result.details.quota_recording_pending).toBe(scenario === "finalize-failure");
   expect(events).toEqual(["reserve", "upload", "submitting", "tweet", "consumed"]);
+  expect(sideEffects).toEqual(["meter", "increment-team-usage", "process-webhooks"]);
 }
 `;
 for (const scenario of [
   "success",
+  "general",
+  "trimmed-link",
+  "custom",
   "quota",
   "lookup-failure",
   "replay",

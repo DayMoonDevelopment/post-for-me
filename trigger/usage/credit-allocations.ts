@@ -11,11 +11,10 @@ type Admission = {
   cap?: number;
   reset_at?: string;
 };
-export type XReservation =
-  | { replay: PostResult }
-  | {
-      transition: (state: string, result?: PostResult) => Promise<void>;
-    };
+export type CreditHold = {
+  transition: (state: string, result?: PostResult) => Promise<void>;
+};
+type CreditAdmission = { replay: PostResult } | CreditHold;
 
 export async function reserveTeamCredit(
   db: SupabaseClient<Database>,
@@ -27,7 +26,7 @@ export async function reserveTeamCredit(
     quickstartX: boolean;
   },
   hasLink = false,
-): Promise<XReservation | null> {
+): Promise<CreditAdmission | null> {
   const enforce =
     scope.quickstartX &&
     process.env.QUICKSTART_X_ENFORCEMENT_ENABLED === "true";
@@ -90,13 +89,12 @@ export async function reserveTeamCredit(
 }
 
 export async function transitionCreditBestEffort(
-  reservation: XReservation | null,
+  reservation: CreditHold | null,
   state: string,
   result?: PostResult,
 ) {
   try {
-    if (reservation && "transition" in reservation)
-      await reservation.transition(state, result);
+    await reservation?.transition(state, result);
   } catch (error) {
     logger.warn("Credit transition failed", {
       state,
