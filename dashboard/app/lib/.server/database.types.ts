@@ -43,6 +43,7 @@ export type Database = {
           owner: string
           post_id: string
           provider_post_id: string | null
+          result: Json | null
           status: string
           type: string
           updated_at: string
@@ -56,6 +57,7 @@ export type Database = {
           owner: string
           post_id: string
           provider_post_id?: string | null
+          result?: Json | null
           status: string
           type: string
           updated_at?: string
@@ -69,6 +71,7 @@ export type Database = {
           owner?: string
           post_id?: string
           provider_post_id?: string | null
+          result?: Json | null
           status?: string
           type?: string
           updated_at?: string
@@ -89,31 +92,22 @@ export type Database = {
           code: string
           credits: number | null
           id: string
-          post_limit: number | null
           x_credits: number | null
           x_link_credits: number | null
-          x_link_post_limit: number | null
-          x_post_limit: number | null
         }
         Insert: {
           code: string
           credits?: number | null
           id?: string
-          post_limit?: number | null
           x_credits?: number | null
           x_link_credits?: number | null
-          x_link_post_limit?: number | null
-          x_post_limit?: number | null
         }
         Update: {
           code?: string
           credits?: number | null
           id?: string
-          post_limit?: number | null
           x_credits?: number | null
           x_link_credits?: number | null
-          x_link_post_limit?: number | null
-          x_post_limit?: number | null
         }
         Relationships: []
       }
@@ -174,129 +168,6 @@ export type Database = {
             columns: ["updated_by"]
             isOneToOne: false
             referencedRelation: "users"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      quickstart_x_publications: {
-        Row: {
-          account_id: string
-          created_at: string
-          final_text: string | null
-          has_link: boolean
-          id: number
-          operation_key: string
-          owner: string | null
-          post_id: string
-          provider_post_id: string | null
-          result: Json | null
-          state: string
-          team_id: string
-          updated_at: string
-          window_id: number
-        }
-        Insert: {
-          account_id: string
-          created_at?: string
-          final_text?: string | null
-          has_link: boolean
-          id?: never
-          operation_key: string
-          owner?: string | null
-          post_id: string
-          provider_post_id?: string | null
-          result?: Json | null
-          state: string
-          team_id: string
-          updated_at?: string
-          window_id: number
-        }
-        Update: {
-          account_id?: string
-          created_at?: string
-          final_text?: string | null
-          has_link?: boolean
-          id?: never
-          operation_key?: string
-          owner?: string | null
-          post_id?: string
-          provider_post_id?: string | null
-          result?: Json | null
-          state?: string
-          team_id?: string
-          updated_at?: string
-          window_id?: number
-        }
-        Relationships: [
-          {
-            foreignKeyName: "quickstart_x_publications_team_id_fkey"
-            columns: ["team_id"]
-            isOneToOne: false
-            referencedRelation: "teams"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "quickstart_x_publications_window_id_fkey"
-            columns: ["window_id"]
-            isOneToOne: false
-            referencedRelation: "quickstart_x_usage_windows"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
-      quickstart_x_usage_windows: {
-        Row: {
-          backfilled_at: string | null
-          end_at: string
-          enforcement_enabled: boolean
-          id: number
-          limit_id: string | null
-          link_limit: number | null
-          start_at: string
-          subscription_id: string
-          synced_at: string
-          team_id: string
-          total_limit: number | null
-        }
-        Insert: {
-          backfilled_at?: string | null
-          end_at: string
-          enforcement_enabled?: boolean
-          id?: never
-          limit_id?: string | null
-          link_limit?: number | null
-          start_at: string
-          subscription_id: string
-          synced_at: string
-          team_id: string
-          total_limit?: number | null
-        }
-        Update: {
-          backfilled_at?: string | null
-          end_at?: string
-          enforcement_enabled?: boolean
-          id?: never
-          limit_id?: string | null
-          link_limit?: number | null
-          start_at?: string
-          subscription_id?: string
-          synced_at?: string
-          team_id?: string
-          total_limit?: number | null
-        }
-        Relationships: [
-          {
-            foreignKeyName: "quickstart_x_usage_windows_limit_id_fkey"
-            columns: ["limit_id"]
-            isOneToOne: false
-            referencedRelation: "limits"
-            referencedColumns: ["id"]
-          },
-          {
-            foreignKeyName: "quickstart_x_usage_windows_team_id_fkey"
-            columns: ["team_id"]
-            isOneToOne: false
-            referencedRelation: "teams"
             referencedColumns: ["id"]
           },
         ]
@@ -543,7 +414,6 @@ export type Database = {
           count: number
           end_at: string
           limit: number
-          limit_id: string | null
           start_at: string
           team_id: string
         }
@@ -551,7 +421,6 @@ export type Database = {
           count?: number
           end_at: string
           limit: number
-          limit_id?: string | null
           start_at: string
           team_id: string
         }
@@ -559,18 +428,10 @@ export type Database = {
           count?: number
           end_at?: string
           limit?: number
-          limit_id?: string | null
           start_at?: string
           team_id?: string
         }
         Relationships: [
-          {
-            foreignKeyName: "social_post_team_usage_limit_id_fkey"
-            columns: ["limit_id"]
-            isOneToOne: false
-            referencedRelation: "limits"
-            referencedColumns: ["id"]
-          },
           {
             foreignKeyName: "social_post_team_usage_team_id_fkey"
             columns: ["team_id"]
@@ -849,6 +710,7 @@ export type Database = {
       }
       team_credit_usage: {
         Row: {
+          backfilled_at: string | null
           credit_limit: number | null
           credits_used: number
           end_at: string
@@ -861,6 +723,7 @@ export type Database = {
           x_link_credits_used: number
         }
         Insert: {
+          backfilled_at?: string | null
           credit_limit?: number | null
           credits_used?: number
           end_at: string
@@ -873,6 +736,7 @@ export type Database = {
           x_link_credits_used?: number
         }
         Update: {
+          backfilled_at?: string | null
           credit_limit?: number | null
           credits_used?: number
           end_at?: string
@@ -1325,12 +1189,11 @@ export type Database = {
           updated_at: string
         }[]
       }
-      get_quickstart_x_usage: {
+      get_current_x_credit_usage: {
         Args: { p_team_id: string }
         Returns: {
           backfilled_at: string
           end_at: string
-          enforcement_enabled: boolean
           link_limit: number
           links_held: number
           links_used: number
@@ -1338,7 +1201,6 @@ export type Database = {
           total_held: number
           total_limit: number
           total_used: number
-          window_id: number
         }[]
       }
       get_team_usage_windows_over_threshold: {
@@ -1374,15 +1236,6 @@ export type Database = {
         }
         Returns: number
       }
-      increment_team_usage_from_limit: {
-        Args: {
-          p_end_at: string
-          p_limit_id: string
-          p_start_at: string
-          p_team_id: string
-        }
-        Returns: number
-      }
       is_system_project: {
         Args: { project_id_param: string }
         Returns: boolean
@@ -1392,61 +1245,27 @@ export type Database = {
         Args: { alphabet?: string; prefix: string; size?: number }
         Returns: string
       }
-      record_historical_quickstart_x_publication: {
+      record_historical_team_credit: {
         Args: {
-          p_account_id: string
-          p_final_text: string
+          p_dry_run?: boolean
           p_has_link: boolean
-          p_post_id: string
-          p_provider_post_id: string
-          p_window_id: number
+          p_result_id: string
+          p_team_id: string
+          p_usage_id: number
         }
-        Returns: boolean
-      }
-      reserve_quickstart_x_publication: {
-        Args: {
-          p_account_id: string
-          p_enforce: boolean
-          p_final_text: string
-          p_has_link: boolean
-          p_owner: string
-          p_post_id: string
-        }
-        Returns: Json
+        Returns: string
       }
       reserve_team_credit: {
         Args: {
           p_account_id: string
+          p_enforce?: boolean
           p_has_link: boolean
           p_owner: string
           p_post_id: string
           p_slot: string
           p_team_id: string
         }
-        Returns: number
-      }
-      sync_quickstart_x_window: {
-        Args: {
-          p_end_at: string
-          p_link_limit?: number
-          p_observed_at?: string
-          p_start_at: string
-          p_subscription_id: string
-          p_team_id: string
-          p_total_limit?: number
-        }
-        Returns: number
-      }
-      sync_quickstart_x_window_from_limit: {
-        Args: {
-          p_end_at: string
-          p_limit_id: string
-          p_observed_at?: string
-          p_start_at: string
-          p_subscription_id: string
-          p_team_id: string
-        }
-        Returns: number
+        Returns: Json
       }
       sync_team_entitlement: {
         Args: {
@@ -1460,21 +1279,12 @@ export type Database = {
         }
         Returns: boolean
       }
-      transition_quickstart_x_publication: {
-        Args: {
-          p_id: number
-          p_owner: string
-          p_provider_post_id?: string
-          p_result?: Json
-          p_state: string
-        }
-        Returns: undefined
-      }
       transition_team_credit: {
         Args: {
           p_id: number
           p_owner: string
           p_provider_post_id?: string
+          p_result?: Json
           p_status: string
         }
         Returns: undefined
@@ -1490,6 +1300,10 @@ export type Database = {
       }
       user_has_webhook_access: {
         Args: { webhook_id: string }
+        Returns: boolean
+      }
+      verify_team_credit_backfill: {
+        Args: { p_cutoff: string; p_team_id: string; p_usage_id: number }
         Returns: boolean
       }
     }

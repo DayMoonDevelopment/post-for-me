@@ -18,13 +18,10 @@ import {
   findScheduleOfType,
 } from "~/lib/.server/subscription-schedules";
 import type Stripe from "stripe";
-import {
-  syncXEntitlements,
-  type QuickstartXUsage,
-} from "~/lib/.server/quickstart-x-entitlements";
+import type { QuickstartXUsage } from "~/lib/.server/quickstart-x-entitlements";
 
 export const loader = withSupabase(async (context) => {
-  const { supabase, supabaseServiceRole, params, request } = context;
+  const { supabase, params, request } = context;
   const { teamId } = params;
 
   if (!teamId) {
@@ -105,17 +102,12 @@ export const loader = withSupabase(async (context) => {
 
       if (hasActiveSubscription) {
         try {
-          // Team membership has already been checked by the authenticated team
-          // query above. Mutations require service-role; aggregate reads use RLS.
-          await syncXEntitlements(
-            supabaseServiceRole,
-            stripe,
-            teamId,
-            team.data.stripe_customer_id,
+          const { data, error } = await supabase.rpc(
+            "get_current_x_credit_usage",
+            {
+              p_team_id: teamId,
+            },
           );
-          const { data, error } = await supabase.rpc("get_quickstart_x_usage", {
-            p_team_id: teamId,
-          });
           if (error || !data?.length)
             throw error ?? new Error("Missing X usage window");
           xUsage = data[0];

@@ -92,14 +92,14 @@ async function resolveTeamEntitlement(
   const plan = await resolveProductLimits(supabase, product.metadata);
   if (
     product.id === process.env.STRIPE_API_PRODUCT_ID &&
-    plan.x_post_limit !== null
+    plan.x_credits !== null
   )
     throw new ProductLimitConfigurationError(
       'Legacy products must be uncapped',
     );
   const limits = {
-    total: plan.x_post_limit,
-    links: plan.x_link_post_limit,
+    total: plan.x_credits,
+    links: plan.x_link_credits,
     limitId: plan.id,
   };
   const start = item.current_period_start;

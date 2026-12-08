@@ -168,7 +168,7 @@ const fakeSupabaseFrom =
           return builder;
         },
         single: async () => ({
-          data: { id: `lm_${code}`, code, post_limit: catalogPosts[code] },
+          data: { id: `lm_${code}`, code, credits: catalogPosts[code] },
           error: null,
         }),
       };

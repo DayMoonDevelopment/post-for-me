@@ -250,9 +250,9 @@ async function resolvePricingProduct(
   if ("deleted" in product && product.deleted)
     throw new Error("Deleted pricing product");
   const limit = await resolveProductLimits(supabaseClient, product.metadata);
-  if (limit.post_limit === null)
+  if (limit.credits === null)
     throw new Error("Pricing product has no post allowance");
-  return { ...config, posts: limit.post_limit };
+  return { ...config, posts: limit.credits };
 }
 
 // Array of all new pricing tier product IDs for easy checking
@@ -419,7 +419,7 @@ export const getEligibleSubscriptionPlan = async ({
       team_id: teamId,
       subscription_id: subscription.id,
       is_legacy: planInfo.isLegacy,
-      post_limit: planInfo.postLimit,
+      credits: planInfo.postLimit,
       product_ids: subscription.items.data.map((item) =>
         typeof item.price.product === "string"
           ? item.price.product

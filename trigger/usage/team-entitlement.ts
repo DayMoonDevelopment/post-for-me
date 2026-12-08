@@ -1,15 +1,17 @@
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../supabase.types";
-import { resolveProductLimits } from "./product-limits";
+import {
+  ProductLimitConfigurationError,
+  resolveProductLimits,
+} from "./product-limits";
 
 /** Read current Stripe state, never a webhook's potentially stale snapshot. */
-export async function resolveXEntitlements(
+export async function resolveTeamEntitlement(
   stripe: Stripe,
   customerId: string,
   supabase: SupabaseClient<Database>,
 ) {
-  const observedAt = new Date().toISOString();
   const subscriptions = await stripe.subscriptions.list({
     customer: customerId,
     status: "all",
@@ -18,11 +20,16 @@ export async function resolveXEntitlements(
   const active = subscriptions.data.filter(
     (s) => s.status === "active" || s.status === "trialing",
   );
-  if (subscriptions.has_more || active.length !== 1)
-    throw new Error("Cannot verify a unique active X subscription");
-  const subscription = await stripe.subscriptions.retrieve(active[0].id);
+  if (subscriptions.has_more || active.length > 1)
+    throw new ProductLimitConfigurationError(
+      "Cannot verify a unique active billing subscription",
+    );
+  if (active.length === 0) return null;
+  const subscription = await stripe.subscriptions.retrieve(active[0].id, {
+    expand: ["items.data.price.product"],
+  });
   if (subscription.status !== "active" && subscription.status !== "trialing")
-    throw new Error("X subscription is inactive");
+    throw new Error("Billing subscription changed during entitlement sync");
   const candidates: {
     item: Stripe.SubscriptionItem;
     product: Stripe.Product;
@@ -34,11 +41,16 @@ export async function resolveXEntitlements(
       typeof item.price.product === "string"
         ? item.price.product
         : item.price.product.id;
-    const product = await stripe.products.retrieve(id);
+    if (id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
+    const product =
+      typeof item.price.product === "string"
+        ? await stripe.products.retrieve(id)
+        : item.price.product;
     if ("deleted" in product && product.deleted)
-      throw new Error("Deleted X subscription product");
-    if (id !== process.env.STRIPE_CREDS_ADDON_PRODUCT_ID)
-      products.push({ item, product });
+      throw new ProductLimitConfigurationError(
+        "Deleted billing subscription product",
+      );
+    products.push({ item, product });
     if (
       id === process.env.STRIPE_API_PRODUCT_ID ||
       product.metadata.limit_code !== undefined
@@ -51,17 +63,21 @@ export async function resolveXEntitlements(
   if (candidates.length === 0 && products.length === 1)
     candidates.push(products[0]);
   if (candidates.length !== 1)
-    throw new Error("Cannot verify a unique X entitlement product");
+    throw new ProductLimitConfigurationError(
+      "Cannot verify a unique entitlement product",
+    );
   const { item, product } = candidates[0];
   const plan = await resolveProductLimits(supabase, product.metadata);
   if (
     product.id === process.env.STRIPE_API_PRODUCT_ID &&
-    plan.x_post_limit !== null
+    plan.x_credits !== null
   )
-    throw new Error("Legacy products must be uncapped");
+    throw new ProductLimitConfigurationError(
+      "Legacy products must be uncapped",
+    );
   const limits = {
-    total: plan.x_post_limit,
-    links: plan.x_link_post_limit,
+    total: plan.x_credits,
+    links: plan.x_link_credits,
     limitId: plan.id,
   };
   const start = item.current_period_start;
@@ -74,35 +90,49 @@ export async function resolveXEntitlements(
     end <= now ||
     end <= start
   ) {
-    throw new Error("Invalid active X billing period");
+    throw new Error("Invalid active billing period");
   }
   return {
     subscriptionId: subscription.id,
     start: new Date(start * 1000).toISOString(),
     end: new Date(end * 1000).toISOString(),
-    observedAt,
+    status: subscription.status,
     ...limits,
   };
 }
 
-export async function syncXEntitlements(
+export async function syncTeamEntitlement(
   supabase: SupabaseClient<Database>,
   stripe: Stripe,
   teamId: string,
   customerId: string,
 ) {
-  const entitlement = await resolveXEntitlements(stripe, customerId, supabase);
-  const { data, error } = await supabase.rpc(
-    "sync_quickstart_x_window_from_limit",
-    {
-      p_team_id: teamId,
+  const observedAt = new Date().toISOString();
+  let entitlement: Awaited<ReturnType<typeof resolveTeamEntitlement>>;
+  try {
+    entitlement = await resolveTeamEntitlement(stripe, customerId, supabase);
+  } catch (error) {
+    if (error instanceof ProductLimitConfigurationError) {
+      const { error: syncError } = await supabase.rpc("sync_team_entitlement", {
+        p_team_id: teamId,
+        p_status: "unavailable",
+        p_observed_at: observedAt,
+      });
+      if (syncError) throw syncError;
+    }
+    throw error;
+  }
+  const { data, error } = await supabase.rpc("sync_team_entitlement", {
+    p_team_id: teamId,
+    p_status: entitlement?.status ?? "inactive",
+    p_observed_at: observedAt,
+    ...(entitlement && {
       p_subscription_id: entitlement.subscriptionId,
       p_start_at: entitlement.start,
       p_end_at: entitlement.end,
       p_limit_id: entitlement.limitId,
-      p_observed_at: entitlement.observedAt,
-    },
-  );
+    }),
+  });
   if (error) throw error;
-  return { ...entitlement, windowId: data };
+  return { entitlement, applied: data };
 }

@@ -34,9 +34,9 @@ const getSubscriptionItemProduct = async (
 const getSocialPostLimit = async (item: Stripe.SubscriptionItem) => {
   const product = await getSubscriptionItemProduct(item);
   const plan = await resolveProductLimits(supabaseClient, product.metadata);
-  if (plan.post_limit === null)
+  if (plan.credits === null)
     throw new Error("Plan has no general post allowance");
-  return { limit: plan.post_limit, limitId: plan.id };
+  return { limit: plan.credits };
 };
 
 export const incrementTeamUsage = task({
@@ -70,7 +70,7 @@ export const incrementTeamUsage = task({
       throw new Error("No subscription items found");
     }
 
-    const { limit, limitId } = await getSocialPostLimit(subscriptionItem);
+    const { limit } = await getSocialPostLimit(subscriptionItem);
 
     const startAt = new Date(
       subscriptionItem.current_period_start * 1000,
@@ -80,10 +80,10 @@ export const incrementTeamUsage = task({
     ).toISOString();
 
     const { data: count, error } = await supabaseClient.rpc(
-      "increment_team_usage_from_limit",
+      "increment_team_usage",
       {
         p_team_id: team_id,
-        p_limit_id: limitId,
+        p_limit: limit,
         p_start_at: startAt,
         p_end_at: endAt,
       },

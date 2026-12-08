@@ -55,7 +55,6 @@ describe("team entitlement webhook", () => {
         expect.anything(),
         "team_1",
         "cus_1",
-        { syncLegacyX: true },
       );
       expect(updateKeys).toHaveBeenCalledWith(
         { stripeCustomerId: "cus_1", enabled: true },

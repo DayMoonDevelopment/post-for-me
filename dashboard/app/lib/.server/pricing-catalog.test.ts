@@ -6,6 +6,9 @@ const { rows, retrieve, single, db } = vi.hoisted(() => {
   vi.stubEnv("SUPABASE_ANON_KEY", "anon-test");
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "service-test");
   vi.stubEnv("STRIPE_API_PRODUCT_ID", "prod_legacy");
+  for (const tier of ["5K", "10K", "20K", "40K", "100K", "200K"]) {
+    vi.stubEnv(`STRIPE_PRICING_TIER_${tier}_PRODUCT_ID`, undefined);
+  }
   vi.stubEnv("STRIPE_PRICING_TIER_1K_PRODUCT_ID", "prod_small");
   vi.stubEnv("STRIPE_PRICING_TIER_2_5K_PRODUCT_ID", "prod_large");
   vi.stubEnv(
@@ -19,7 +22,7 @@ const { rows, retrieve, single, db } = vi.hoisted(() => {
   }));
   const single = vi.fn(async (code: string) => ({
     data: rows.has(code)
-      ? { id: `lm_${code}`, post_limit: rows.get(code) }
+      ? { id: `lm_${code}`, credits: rows.get(code) }
       : null,
     error: rows.has(code) ? null : new Error("unknown code"),
   }));

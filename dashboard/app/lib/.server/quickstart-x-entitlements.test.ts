@@ -9,9 +9,9 @@ describe("vendored dashboard catalog contract", () => {
   const plan = {
     id: "lm_test",
     code: "test",
-    post_limit: 1234,
-    x_post_limit: 17,
-    x_link_post_limit: 2,
+    credits: 1234,
+    x_credits: 17,
+    x_link_credits: 2,
   };
   function db(error: Error | null = null) {
     const single = vi.fn(async () => ({ data: plan, error }));

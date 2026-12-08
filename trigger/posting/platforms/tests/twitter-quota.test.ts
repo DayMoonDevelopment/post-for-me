@@ -13,12 +13,12 @@ const tweet = mock(async () => {
   return { data: { id: "provider-id" } };
 });
 mock.module("twitter-api-v2", () => ({ TwitterApi: class { v2 = { tweet }; } }));
-mock.module("@trigger.dev/sdk", () => ({ tasks: { triggerAndWait: async () => {
+mock.module("@trigger.dev/sdk", () => ({ logger: { warn: () => {} }, tasks: { triggerAndWait: async () => {
   events.push("upload"); if (scenario === "upload-failure") throw new Error("upload failed");
   return { ok: true, output: { success: true, mediaId: "media-id" } };
 }}, wait: { for: async () => {} } }));
 const { TwitterPostClient } = await import("../twitter-post-client.ts");
-const { XQuotaError } = await import("../../../usage/quickstart-x-publication.ts");
+const { XQuotaError } = await import("../../../usage/credit-allocations.ts");
 const reserve = async (post, account, text, hasLink) => {
   events.push("reserve"); expect(text).toBe("example.com"); expect(hasLink).toBe(true);
   if (scenario === "quota") throw new XQuotaError({ code: "quota_link", cap: 20, reset_at: "reset" });

@@ -8,8 +8,8 @@ import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
-import type { reserveXPublication } from "../../usage/quickstart-x-publication";
-import { XQuotaError } from "../../usage/quickstart-x-publication";
+import type { reserveTeamCredit } from "../../usage/credit-allocations";
+import { XQuotaError } from "../../usage/credit-allocations";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -96,7 +96,7 @@ export class TwitterPostClient extends PostClient {
       accountId: string,
       text: string,
       hasLink: boolean,
-    ) => ReturnType<typeof reserveXPublication>,
+    ) => ReturnType<typeof reserveTeamCredit>,
   ) {
     super(appCredentials);
 
@@ -149,7 +149,7 @@ export class TwitterPostClient extends PostClient {
     media: PostMedia[];
     platformConfig: TwitterConfiguration;
   }) {
-    let reservation: Awaited<ReturnType<typeof reserveXPublication>> = null;
+    let reservation: Awaited<ReturnType<typeof reserveTeamCredit>> = null;
     let submitted = false;
     try {
       const { text, trimmed, hasLink } = classifyXContent(

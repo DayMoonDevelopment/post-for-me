@@ -30,9 +30,9 @@ async function resolvePricingProduct(
   if ("deleted" in product && product.deleted)
     throw new Error("Deleted pricing product");
   const limit = await resolveProductLimits(db, product.metadata);
-  if (limit.post_limit === null)
+  if (limit.credits === null)
     throw new Error("Pricing product has no post allowance");
-  return { ...config, posts: limit.post_limit };
+  return { ...config, posts: limit.credits };
 }
 
 /** Resolve per operation; never retain stale allowances in a process-global cache. */

@@ -85,7 +85,7 @@ function supabaseServiceRole({
           select: () => ({
             eq: (_column: string, code: string) => ({
               single: async () => ({
-                data: { id: `lm_${code}`, post_limit: Number(code.slice(5)) },
+                data: { id: `lm_${code}`, credits: Number(code.slice(5)) },
                 error: null,
               }),
             }),
@@ -174,7 +174,6 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
 
     expect(update).toHaveBeenCalledWith({
       limit: 1000,
-      limit_id: "lm_test-1000",
     });
     expect(releaseSchedulesForCustomerMock).not.toHaveBeenCalled();
   });
@@ -195,7 +194,6 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
 
     expect(update).toHaveBeenCalledWith({
       limit: 5000,
-      limit_id: "lm_test-5000",
     });
     expect(updateEqFirst).toHaveBeenCalledWith("team_id", "team_1");
     expect(updateEqSecond).toHaveBeenCalledWith(
@@ -236,7 +234,6 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
 
     expect(update).toHaveBeenCalledWith({
       limit: 5000,
-      limit_id: "lm_test-5000",
     });
     vi.unstubAllEnvs();
   });

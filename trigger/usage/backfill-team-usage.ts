@@ -70,15 +70,15 @@ const getSubscriptionLimitDetails = async (
   subscription: Stripe.Subscription,
 ): Promise<{
   limit: number;
-  limitId: string;
+
   item: Stripe.SubscriptionItem;
 }> => {
   for (const item of subscription.items.data) {
     const product = await getSubscriptionItemProduct(item);
     if (product.id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
     const plan = await resolveProductLimits(supabase, product.metadata);
-    if (plan.post_limit !== null) {
-      return { limit: plan.post_limit, limitId: plan.id, item };
+    if (plan.credits !== null) {
+      return { limit: plan.credits, item };
     }
   }
 
@@ -226,8 +226,7 @@ export const backfillTeamUsage = task({
           continue;
         }
 
-        const { limit, limitId, item } =
-          await getSubscriptionLimitDetails(subscription);
+        const { limit, item } = await getSubscriptionLimitDetails(subscription);
 
         const currentStart = item.current_period_start;
         const currentEnd = item.current_period_end;
@@ -257,7 +256,7 @@ export const backfillTeamUsage = task({
             team_id: team.id,
             count: previousCount,
             limit,
-            limit_id: limitId,
+
             start_at: asIso(previousStart),
             end_at: asIso(previousEnd),
           },
@@ -265,7 +264,7 @@ export const backfillTeamUsage = task({
             team_id: team.id,
             count: currentCount,
             limit,
-            limit_id: limitId,
+
             start_at: asIso(currentStart),
             end_at: asIso(currentEnd),
           },

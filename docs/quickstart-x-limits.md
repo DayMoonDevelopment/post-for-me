@@ -1,5 +1,7 @@
 # Quickstart X publishing limits
 
+During the shadow rollout usage is recorded but caps are not enforced by default.
+
 Quickstart projects share a team's X allowance across all projects and accounts.
 Each successful publication to an X account uses **one total X slot**. A post
 whose final text contains at least one URL also uses **one linked-post slot**.
@@ -39,4 +41,4 @@ limits, when configured, come from `public.limits` via the Stripe product's
 `limit_code` metadata, not the plan price. Missing or unknown codes are configuration
 errors, not unlimited allowances. General-post allowances use the same catalog.
 
-See [the rollout checklist](quickstart-x-rollout.md) for deployment prerequisites.
+See [the rollout checklist](team-credit-rollout.md) for deployment prerequisites.

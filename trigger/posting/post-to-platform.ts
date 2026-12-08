@@ -24,8 +24,10 @@ import Stripe from "stripe";
 import { Database } from "../supabase.types";
 import { extractPlatformError } from "./platform-error";
 import { resolveMediaProcessingBackend } from "../media/media-processing-backend";
-import { reserveXPublication } from "../usage/quickstart-x-publication";
-import { reserveShadowCredit } from "../usage/credit-allocations";
+import {
+  reserveTeamCredit,
+  transitionCreditBestEffort,
+} from "../usage/credit-allocations";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -49,7 +51,7 @@ const createPostClient = ({
     accountId: string,
     text: string,
     hasLink: boolean,
-  ) => ReturnType<typeof reserveXPublication>;
+  ) => ReturnType<typeof reserveTeamCredit>;
 }): PostClient => {
   switch (platformName) {
     case "x":
@@ -228,6 +230,7 @@ export const postToPlatform = task({
       teamId,
       postId,
       accountId: account.id,
+      quickstartX: platform === "x" && isSystemProject,
       slot:
         platformConfig &&
         "placement" in platformConfig &&
@@ -236,7 +239,7 @@ export const postToPlatform = task({
           ? `story:${media[0].id}`
           : "post",
     };
-    let shadow: Awaited<ReturnType<typeof reserveShadowCredit>> = null;
+    let shadow: Awaited<ReturnType<typeof reserveTeamCredit>> = null;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -252,38 +255,12 @@ export const postToPlatform = task({
         platformName: platform,
         appCredentials,
         useSupabaseMedia: platform === "tiktok" && isSystemProject === false,
-        reserveX: async (xPost, accountId, text, hasLink) => {
-          const legacy = await reserveXPublication(
+        reserveX: (xPost, accountId, _text, hasLink) =>
+          reserveTeamCredit(
             supabaseClient,
-            stripe,
-            { teamId, stripeCustomerId, isSystemProject },
-            xPost,
-            accountId,
-            text,
+            { ...scope, postId: xPost, accountId },
             hasLink,
-          );
-          if (legacy && "replay" in legacy) return legacy;
-          const credit = await reserveShadowCredit(
-            supabaseClient,
-            scope,
-            hasLink,
-          );
-          if (!credit) return legacy;
-          return {
-            async transition(state, result) {
-              if (state === "submitting") {
-                await legacy?.transition(state, result);
-                await credit.transition(state, result);
-              } else {
-                try {
-                  await legacy?.transition(state, result);
-                } finally {
-                  await credit.transition(state, result);
-                }
-              }
-            },
-          };
-        },
+          ),
       });
 
       // Each PostClient declares which media types it can publish (e.g.
@@ -359,8 +336,8 @@ export const postToPlatform = task({
       }
 
       if (platform !== "x") {
-        shadow = await reserveShadowCredit(supabaseClient, scope);
-        await shadow?.transition("submitting");
+        shadow = await reserveTeamCredit(supabaseClient, scope);
+        await transitionCreditBestEffort(shadow, "submitting");
       }
       postResult = await postClient.post({
         postId,
@@ -371,7 +348,8 @@ export const postToPlatform = task({
       });
       // Other platform clients don't consistently distinguish rejection from
       // an uncertain submission. Do not release unknown outcomes in shadow.
-      await shadow?.transition(
+      await transitionCreditBestEffort(
+        shadow,
         postResult.success ? "consumed" : "ambiguous",
         postResult,
       );
@@ -400,7 +378,7 @@ export const postToPlatform = task({
         }
       }
     } catch (error) {
-      await shadow?.transition("ambiguous");
+      await transitionCreditBestEffort(shadow, "ambiguous");
       logger.error("Failed Processing Platform Post", {
         error: extractPlatformError(error).message,
       });

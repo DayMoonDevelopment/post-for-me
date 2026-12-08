@@ -53,13 +53,7 @@ export async function handleSubscriptionEvent(
     if (error) throw error;
     if (!team)
       throw new Error("Cannot resolve team for entitlement synchronization");
-    await syncTeamEntitlement(
-      supabaseServiceRole,
-      stripe,
-      team.id,
-      customerId,
-      { syncLegacyX: true },
-    );
+    await syncTeamEntitlement(supabaseServiceRole, stripe, team.id, customerId);
   };
   const results = await Promise.allSettled([access(), credits()]);
   const failures = results.flatMap((result) =>

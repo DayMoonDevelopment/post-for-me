@@ -5,7 +5,6 @@ import { QuickstartXUsage } from "./_quickstart-x-usage";
 import type { QuickstartXUsage as Usage } from "~/lib/.server/quickstart-x-entitlements";
 
 const usage: Usage = {
-  window_id: 1,
   start_at: "2026-12-01T00:00:00Z",
   end_at: "2027-01-01T00:00:00Z",
   total_limit: 420,
@@ -15,7 +14,6 @@ const usage: Usage = {
   total_held: 3,
   links_held: 1,
   backfilled_at: "2026-12-05T00:00:00Z",
-  enforcement_enabled: true,
 };
 
 describe("Quickstart X billing display", () => {

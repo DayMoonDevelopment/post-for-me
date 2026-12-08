@@ -10,7 +10,7 @@ import {
 
 // Supabase's SQL RETURNS TABLE generator does not preserve nullable columns.
 export type QuickstartXUsage = Omit<
-  Database["public"]["Functions"]["get_quickstart_x_usage"]["Returns"][number],
+  Database["public"]["Functions"]["get_current_x_credit_usage"]["Returns"][number],
   "total_limit" | "link_limit" | "backfilled_at"
 > & {
   total_limit: number | null;
@@ -82,14 +82,14 @@ async function resolveTeamEntitlement(
   const plan = await resolveProductLimits(supabase, product.metadata);
   if (
     product.id === process.env.STRIPE_API_PRODUCT_ID &&
-    plan.x_post_limit !== null
+    plan.x_credits !== null
   )
     throw new ProductLimitConfigurationError(
       "Legacy products must be uncapped",
     );
   const limits = {
-    total: plan.x_post_limit,
-    links: plan.x_link_post_limit,
+    total: plan.x_credits,
+    links: plan.x_link_credits,
     limitId: plan.id,
   };
   const start = item.current_period_start;
@@ -118,7 +118,6 @@ export async function syncTeamEntitlement(
   stripe: Stripe,
   teamId: string,
   customerId: string,
-  { syncLegacyX = false } = {},
 ) {
   const observedAt = new Date().toISOString();
   let entitlement: Awaited<ReturnType<typeof resolveTeamEntitlement>>;
@@ -135,62 +134,17 @@ export async function syncTeamEntitlement(
     }
     throw error;
   }
-  const [current, legacy] = await Promise.allSettled([
-    supabase.rpc("sync_team_entitlement", {
-      p_team_id: teamId,
-      p_status: entitlement?.status ?? "inactive",
-      p_observed_at: observedAt,
-      ...(entitlement && {
-        p_subscription_id: entitlement.subscriptionId,
-        p_start_at: entitlement.start,
-        p_end_at: entitlement.end,
-        p_limit_id: entitlement.limitId,
-      }),
-    }),
-    syncLegacyX && entitlement
-      ? syncLegacyXWindow(supabase, teamId, observedAt, entitlement)
-      : undefined,
-  ]);
-  if (current.status === "rejected") throw current.reason;
-  if (current.value.error) throw current.value.error;
-  if (legacy.status === "rejected") throw legacy.reason;
-  return { entitlement, applied: current.value.data };
-}
-
-// Legacy X display and enforcement remain independent of credit accounting.
-export async function syncXEntitlements(
-  supabase: SupabaseClient<Database>,
-  stripe: Stripe,
-  teamId: string,
-  customerId: string,
-) {
-  const observedAt = new Date().toISOString();
-  const entitlement = await resolveTeamEntitlement(
-    stripe,
-    customerId,
-    supabase,
-  );
-  if (!entitlement) throw new Error("No active X entitlement");
-  return syncLegacyXWindow(supabase, teamId, observedAt, entitlement);
-}
-
-async function syncLegacyXWindow(
-  supabase: SupabaseClient<Database>,
-  teamId: string,
-  observedAt: string,
-  entitlement: NonNullable<Awaited<ReturnType<typeof resolveTeamEntitlement>>>,
-) {
-  const { data, error } = await supabase.rpc(
-    "sync_quickstart_x_window_from_limit",
-    {
-      p_team_id: teamId,
+  const { data, error } = await supabase.rpc("sync_team_entitlement", {
+    p_team_id: teamId,
+    p_status: entitlement?.status ?? "inactive",
+    p_observed_at: observedAt,
+    ...(entitlement && {
       p_subscription_id: entitlement.subscriptionId,
       p_start_at: entitlement.start,
       p_end_at: entitlement.end,
       p_limit_id: entitlement.limitId,
-      p_observed_at: observedAt,
-    },
-  );
+    }),
+  });
   if (error) throw error;
-  return { ...entitlement, windowId: data };
+  return { entitlement, applied: data };
 }

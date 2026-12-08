@@ -36,15 +36,15 @@ const getSubscriptionLimitDetails = async (
   supabase: SupabaseClient<Database>,
 ): Promise<{
   limit: number;
-  limitId: string;
+
   item: Stripe.SubscriptionItem;
 }> => {
   for (const item of subscription.items.data) {
     const product = await getSubscriptionItemProduct(item);
     if (product.id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
     const plan = await resolveProductLimits(supabase, product.metadata);
-    if (plan.post_limit !== null) {
-      return { limit: plan.post_limit, limitId: plan.id, item };
+    if (plan.credits !== null) {
+      return { limit: plan.credits, item };
     }
   }
 
@@ -57,7 +57,7 @@ const getLatestUsageWindow = async (
 ): Promise<UsageWindow | null> => {
   const { data, error } = await supabaseServiceRole
     .from("social_post_team_usage")
-    .select("team_id, count, limit, limit_id, start_at, end_at")
+    .select("team_id, count, limit, start_at, end_at")
     .eq("team_id", teamId)
     .order("end_at", { ascending: false })
     .order("start_at", { ascending: false })
@@ -93,9 +93,9 @@ export async function syncTeamUsageLimitOnUpgrade(
   }
 
   let newLimit: number;
-  let limitId: string;
+
   try {
-    ({ limit: newLimit, limitId } = await getSubscriptionLimitDetails(
+    ({ limit: newLimit } = await getSubscriptionLimitDetails(
       subscription,
       supabaseServiceRole,
     ));
@@ -124,7 +124,7 @@ export async function syncTeamUsageLimitOnUpgrade(
 
   const { error: updateError } = await supabaseServiceRole
     .from("social_post_team_usage")
-    .update({ limit: newLimit, limit_id: limitId })
+    .update({ limit: newLimit })
     // An increment or another webhook may have already applied a larger plan.
     .lte("limit", newLimit)
     .eq("team_id", team.id)
