@@ -80,7 +80,7 @@ function supabaseServiceRole({
   const select = vi.fn(() => ({ eq }));
 
   const from = vi.fn((table: string) =>
-    table === "social_credits"
+    table === "social_credit_policy"
       ? {
           select: () => ({
             eq: (_column: string, code: string) => ({
@@ -88,7 +88,7 @@ function supabaseServiceRole({
                 single: async () => ({
                   data: {
                     code,
-                    version_key: "v1",
+                    version: "v1",
                     credits: Number(code.slice(5)),
                   },
                   error: null,

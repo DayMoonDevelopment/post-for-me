@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database, Json } from "../supabase.types";
+import type { Database } from "../supabase.types";
 import type { PostResult } from "../posting/post.types";
 import { logger } from "@trigger.dev/sdk";
 import { XQuotaError } from "./x-quota-error";
@@ -12,7 +12,11 @@ type Admission = {
   reset_at?: string;
 };
 export type CreditHold = {
-  transition: (state: string, result?: PostResult) => Promise<void>;
+  transition: (
+    state: "consumed" | "released",
+    result?: PostResult,
+    resultId?: string,
+  ) => Promise<void>;
 };
 type CreditAdmission = { replay: PostResult } | CreditHold;
 
@@ -27,39 +31,49 @@ export async function reserveTeamCredit(
   },
   hasLink = false,
   contentType: "image" | "video" | "text" = "text",
+  ensurePeriod?: () => Promise<void>,
 ): Promise<CreditAdmission | null> {
   const enforce =
     scope.quickstartX &&
     process.env.QUICKSTART_X_ENFORCEMENT_ENABLED === "true";
-  const owner = crypto.randomUUID();
+  const enforceGeneral =
+    process.env.SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED === "true";
   let admission: Admission;
   try {
-    const { data, error } = await db
-      .rpc("reserve_team_credit", {
-        p_team_id: scope.teamId,
-        p_post_id: scope.postId,
-        p_account_id: scope.accountId,
-        p_slot: scope.slot,
-        p_has_link: hasLink,
-        p_content_type: contentType,
-        p_owner: owner,
-        p_enforce: enforce,
-      })
-      .abortSignal(AbortSignal.timeout(2000));
-    if (error || !data) throw error ?? new Error("Missing credit admission");
-    admission = data as unknown as Admission;
+    const reserve = async () => {
+      const { data, error } = await db
+        .rpc("reserve_team_credit", {
+          p_team_id: scope.teamId,
+          p_post_id: scope.postId,
+          p_account_id: scope.accountId,
+          p_slot: scope.slot,
+          p_has_link: hasLink,
+          p_content_type: contentType,
+          p_enforce: enforce,
+          p_enforce_general: enforceGeneral,
+        })
+        .abortSignal(AbortSignal.timeout(2000));
+      if (error || !data) throw error ?? new Error("Missing credit admission");
+      return data as unknown as Admission;
+    };
+    admission = await reserve();
+    if (admission.status === "quota_unavailable" && ensurePeriod) {
+      await ensurePeriod();
+      admission = await reserve();
+    }
   } catch (error) {
     logger.warn("Credit reservation failed", { ...scope, error });
-    if (enforce) throw new XQuotaError({ code: "quota_unavailable" });
+    if (enforce || enforceGeneral)
+      throw new XQuotaError({ code: "quota_unavailable" });
     return null;
   }
-  if (scope.quickstartX && admission.status === "consumed" && admission.result)
+  if (admission.status === "consumed" && admission.result)
     return { replay: admission.result };
   if (admission.status !== "admitted" || !admission.id) {
     if (
       enforce ||
-      (scope.quickstartX &&
-        admission.status === "publication_pending_reconciliation")
+      enforceGeneral ||
+      admission.status === "publication_pending_reconciliation"
     ) {
       throw new XQuotaError({
         code: admission.status,
@@ -72,19 +86,18 @@ export async function reserveTeamCredit(
     return null;
   }
   return {
-    async transition(state, result) {
+    async transition(state, result, resultId) {
       const { error } = await db
         .rpc("transition_team_credit", {
           p_id: admission.id!,
-          p_owner: owner,
           p_status: state,
           p_provider_post_id: result?.provider_post_id,
-          p_result: result as unknown as Json,
+          p_post_result_id: resultId,
         })
         .abortSignal(AbortSignal.timeout(2000));
       if (error) {
         logger.warn("Credit transition failed", { ...scope, state, error });
-        if (state !== "submitting" || enforce) throw error;
+        throw error;
       }
     },
   };
@@ -92,11 +105,12 @@ export async function reserveTeamCredit(
 
 export async function transitionCreditBestEffort(
   reservation: CreditHold | null,
-  state: string,
+  state: "consumed" | "released",
   result?: PostResult,
+  resultId?: string,
 ) {
   try {
-    await reservation?.transition(state, result);
+    await reservation?.transition(state, result, resultId);
   } catch (error) {
     logger.warn("Credit transition failed", {
       state,

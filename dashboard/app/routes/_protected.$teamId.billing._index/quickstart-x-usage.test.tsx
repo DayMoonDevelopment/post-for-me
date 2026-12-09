@@ -13,7 +13,6 @@ const usage: Usage = {
   links_used: 20,
   total_held: 3,
   links_held: 1,
-  backfilled_at: "2026-12-05T00:00:00Z",
 };
 
 describe("Quickstart X billing display", () => {
@@ -32,20 +31,18 @@ describe("Quickstart X billing display", () => {
     ])
       expect(html).toContain(text);
   });
-  it("distinguishes verified uncapped from unavailable and incomplete history", () => {
+  it("distinguishes verified uncapped from unavailable", () => {
     const uncapped = renderToStaticMarkup(
       createElement(QuickstartXUsage, {
         usage: {
           ...usage,
           total_limit: null,
           link_limit: null,
-          backfilled_at: null,
         },
         unavailable: false,
       }),
     );
     expect(uncapped).toContain("Uncapped");
-    expect(uncapped).toContain("may be incomplete");
     const unknown = renderToStaticMarkup(
       createElement(QuickstartXUsage, { usage: null, unavailable: true }),
     );

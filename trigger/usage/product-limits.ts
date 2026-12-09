@@ -19,10 +19,10 @@ export async function resolveProductLimits(
       "Invalid product limit_version_key metadata",
     );
   const { data, error } = await supabase
-    .from("social_credits")
+    .from("social_credit_policy")
     .select("*")
     .eq("code", code)
-    .eq("version_key", versionKey)
+    .eq("version", versionKey)
     .single();
   if (error && error.code !== "PGRST116") throw error;
   if (!data)

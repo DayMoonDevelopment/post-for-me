@@ -159,7 +159,7 @@ let teamNotificationsQueryCount = 0;
 const fakeSupabaseFrom =
   (alertRows: ReturnType<typeof alertRow>[] = []) =>
   (table: string) => {
-    if (table === "social_credits") {
+    if (table === "social_credit_policy") {
       let code = "";
       const builder: any = {
         select: () => builder,
@@ -168,7 +168,7 @@ const fakeSupabaseFrom =
           return builder;
         },
         single: async () => ({
-          data: { code, version_key: "v1", credits: catalogPosts[code] },
+          data: { code, version: "v1", credits: catalogPosts[code] },
           error: null,
         }),
       };

@@ -29,6 +29,7 @@ import {
   reserveTeamCredit,
   transitionCreditBestEffort,
 } from "../usage/credit-allocations";
+import { syncTeamEntitlement } from "../usage/team-entitlement";
 import type { CreditHold } from "../usage/credit-allocations";
 import { XQuotaError } from "../usage/x-quota-error";
 
@@ -235,7 +236,8 @@ export const postToPlatform = task({
           ? `story:${media[0].id}`
           : "post",
     };
-    let generalHold: CreditHold | null = null;
+    let hold: CreditHold | null = null;
+    let disposition: "consumed" | "released" | undefined;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -337,6 +339,16 @@ export const postToPlatform = task({
           : supportedMedia.some((m) => m.type === "image")
             ? "image"
             : "text",
+        stripeCustomerId
+          ? async () => {
+              await syncTeamEntitlement(
+                supabaseClient,
+                stripe,
+                teamId,
+                stripeCustomerId,
+              );
+            }
+          : undefined,
       );
       const publication = {
         postId,
@@ -350,25 +362,20 @@ export const postToPlatform = task({
           ...admission.replay,
           details: { ...admission.replay.details, x_quota_replay: true },
         };
-      } else if (twitter) {
-        // X owns the submission boundary so it can distinguish a failed upload
-        // or definitive rejection from an uncertain provider outcome.
-        postResult = await twitter.post({
-          ...publication,
-          preparedContent,
-          creditHold: admission,
-        });
       } else {
-        generalHold = admission;
-        await transitionCreditBestEffort(generalHold, "submitting");
-        postResult = await postClient.post(publication);
-        // Other clients don't consistently distinguish rejection from uncertainty.
-        await transitionCreditBestEffort(
-          generalHold,
-          postResult.success ? "consumed" : "ambiguous",
-          postResult,
-        );
-        generalHold = null;
+        hold = admission;
+        postResult = twitter
+          ? await twitter.post({ ...publication, preparedContent })
+          : await postClient.post(publication);
+        const quota = postResult.details?.x_quota as
+          | { code?: string }
+          | undefined;
+        // An uncertain provider submission keeps its reservation for reconciliation.
+        disposition = postResult.success
+          ? "consumed"
+          : quota?.code === "publication_pending_reconciliation"
+            ? undefined
+            : "released";
       }
 
       if (postResult.success && !postResult.details?.x_quota_replay) {
@@ -394,7 +401,6 @@ export const postToPlatform = task({
         }
       }
     } catch (error) {
-      await transitionCreditBestEffort(generalHold, "ambiguous");
       logger.error("Failed Processing Platform Post", {
         error: extractPlatformError(error).message,
       });
@@ -403,7 +409,7 @@ export const postToPlatform = task({
         postResult = {
           provider_connection_id: account.id,
           success: false,
-          error_message: `Failed to post to Twitter: ${error.message}`,
+          error_message: error.message,
           post_id: postId,
           details: { x_quota: error.details },
         };
@@ -448,9 +454,18 @@ export const postToPlatform = task({
 
     if (insertResultError) {
       logger.error("Failed to insert post result", { insertResultError });
+      if (disposition)
+        await transitionCreditBestEffort(hold, disposition, postResult);
     } else {
+      if (disposition)
+        await transitionCreditBestEffort(
+          hold,
+          disposition,
+          postResult,
+          insertedPostResult.id,
+        );
       if (insertedPostResult.success) {
-        if (insertedPostResult.provider_post_id)
+        if (!hold && insertedPostResult.provider_post_id)
           await linkCreditPostResultBestEffort(
             supabaseClient,
             insertedPostResult.id,

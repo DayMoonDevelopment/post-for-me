@@ -15,18 +15,18 @@ suite('Quickstart X transactional ledger', () => {
   let window: number;
   let start: string;
   let end: string;
-  const owner = randomUUID();
 
   async function sync(
-    code: string | null = 'pro-1k',
+    code: string | null = 'pro-200k',
     observed = new Date().toISOString(),
-    version: string | null = 'v1',
+    version: string | null = team,
     status = 'active',
-    subscription = 'sub_test',
+    productId?: string,
   ) {
     const { rows } = await db.query<{ status: string }>(
-      'select sync_team_credits($1,$2,$3,$4,$5,$6,$7,$8) as status',
-      [team, status, observed, code, version, subscription, start, end],
+      `select sync_team_credits($1,$2,$3,$4,$5,$6,$7,false,
+        coalesce($8, (select stripe_product_id from social_credit_policy where code=$4 and version=$5))) as status`,
+      [team, status, observed, code, version, start, end, productId],
     );
     return rows[0].status;
   }
@@ -43,6 +43,7 @@ suite('Quickstart X transactional ledger', () => {
     a = account,
     enforce = true,
     contentType = 'image',
+    enforceGeneral = false,
   ) {
     const { rows } = await db.query<{
       r: {
@@ -57,21 +58,17 @@ suite('Quickstart X transactional ledger', () => {
       postId,
       a,
       linked,
-      owner,
       enforce,
       contentType,
+      enforceGeneral,
     ]);
     return rows[0].r;
   }
   async function transition(id: number, state: string, provider?: string) {
-    await db.query('select transition_team_credit($1,$2,$3,$4,$5)', [
+    await db.query('select transition_team_credit($1,$2,$3)', [
       id,
-      owner,
       state,
       provider ?? null,
-      provider
-        ? JSON.stringify({ success: true, provider_post_id: provider })
-        : null,
     ]);
   }
   async function save(postId: string, provider: string, a = account) {
@@ -93,25 +90,15 @@ suite('Quickstart X transactional ledger', () => {
       )
     ).rows[0].status;
   }
-  async function verify() {
-    return (
-      await db.query<{ verified: boolean }>(
-        'select verify_team_credit_backfill($1,$2,now()) as verified',
-        [team, window],
-      )
-    ).rows[0].verified;
-  }
   async function usage() {
     return (
       await db.query<{
         credits_used: string;
         x_credits_used: string;
         x_link_credits_used: string;
-        credit_limit: number | null;
-        x_credit_limit: number | null;
-        x_link_credit_limit: number | null;
-        backfilled_at: Date | null;
-      }>('select * from team_social_credit_usage where id=$1', [window])
+        credit_code: string;
+        credit_version: string;
+      }>('select * from team_social_credit_usage_periods where id=$1', [window])
     ).rows[0];
   }
   beforeEach(async () => {
@@ -137,11 +124,15 @@ suite('Quickstart X transactional ledger', () => {
     account = a.rows[0].id;
     start = new Date(Date.now() - 60_000).toISOString();
     end = new Date(Date.now() + 3_600_000).toISOString();
+    await db.query(
+      "insert into social_credit_policy(code,version,credits,x_credits,x_link_credits) values ('pro-200k',$1,2,3,1)",
+      [team],
+    );
     await sync();
     window = Number(
       (
         await db.query<{ id: string }>(
-          'update team_social_credit_usage set x_credit_limit=3,x_link_credit_limit=1 where team_id=$1 returning id',
+          'select id from team_social_credit_usage_periods where team_id=$1',
           [team],
         )
       ).rows[0].id,
@@ -150,22 +141,21 @@ suite('Quickstart X transactional ledger', () => {
   afterEach(async () => {
     if (team) {
       await db.query('delete from teams where id=$1', [team]);
-      await db.query('delete from social_credits where version_key=$1', [team]);
+      await db.query('delete from social_credit_policy where version=$1', [
+        team,
+      ]);
     }
   });
   afterAll(async () => {
     await db.end();
   });
 
-  it('shadows by default, fails closed for unverified capped X, and keeps recording after disabling', async () => {
-    expect((await reserve(await post())).status).toBe('quota_unavailable');
+  it('enforces immediately against shadow usage without a backfill gate', async () => {
     for (let i = 0; i < 4; i++) {
       const result = await reserve(await post(), true, account, false);
       expect(result.status).toBe('admitted');
-      await transition(result.id, 'submitting');
       await transition(result.id, 'consumed', randomUUID());
     }
-    expect(await verify()).toBe(true);
     expect((await reserve(await post())).status).toBe('quota_total');
     expect(await usage()).toMatchObject({
       credits_used: '4',
@@ -175,7 +165,6 @@ suite('Quickstart X transactional ledger', () => {
   });
 
   it('counts parallel holds atomically, releases definitive failures and replays consumed results', async () => {
-    await verify();
     const posts = await Promise.all(Array.from({ length: 8 }, () => post()));
     const linked = await reserve(posts[0], true);
     expect(linked.status).toBe('admitted');
@@ -185,7 +174,6 @@ suite('Quickstart X transactional ledger', () => {
     expect(remaining.filter((r) => r.status === 'quota_total')).toHaveLength(4);
     await transition(linked.id, 'released');
     const retry = await reserve(posts[1], true);
-    await transition(retry.id, 'submitting');
     const provider = randomUUID();
     await Promise.all([
       transition(retry.id, 'consumed', provider),
@@ -201,24 +189,20 @@ suite('Quickstart X transactional ledger', () => {
     });
   });
 
-  it('reconciles history with live holds, blocks partial verification and deduplicates successful results', async () => {
+  it('reconciles history with live holds, deduplicates successful results', async () => {
     const postId = await post();
     const live = await reserve(postId, true, account, false);
-    await transition(live.id, 'submitting');
-    await transition(live.id, 'ambiguous');
     const provider = randomUUID();
     const result = await save(postId, provider);
-    expect(await verify()).toBe(false);
     expect(await historical(result, null, true)).toBe('reconciled');
     expect(await usage()).toMatchObject({
       credits_used: '0',
-      backfilled_at: null,
     });
     expect(await historical(result, null)).toBe('reconciled');
     expect(
       (
         await db.query(
-          'select post_result_id from social_credit_allocations where id=$1',
+          'select post_result_id from team_social_credit_allocations where id=$1',
           [live.id],
         )
       ).rows,
@@ -232,9 +216,7 @@ suite('Quickstart X transactional ledger', () => {
     });
     const missing = await save(await post(), randomUUID());
     expect(await historical(missing, null)).toBe('missing_x_classification');
-    expect(await verify()).toBe(false);
     expect(await historical(missing, false)).toBe('recorded');
-    expect(await verify()).toBe(true);
   });
 
   it('deduplicates a historical write overlapping a live consumption, including a general publication', async () => {
@@ -244,7 +226,6 @@ suite('Quickstart X transactional ledger', () => {
     const postId = await post();
     const live = await reserve(postId, true);
     expect(live.status).toBe('admitted');
-    await transition(live.id, 'submitting');
     const provider = randomUUID();
     const result = await save(postId, provider);
     await Promise.all([
@@ -258,7 +239,7 @@ suite('Quickstart X transactional ledger', () => {
     expect(
       (
         await db.query(
-          'select namespace,project_type,platform,content_type,tags,status from social_credit_allocations where usage_id=$1',
+          'select namespace,project_type,platform,content_type,tags,status from team_social_credit_allocations where social_credit_usage_period_id=$1',
           [window],
         )
       ).rows,
@@ -289,7 +270,7 @@ suite('Quickstart X transactional ledger', () => {
     expect(
       (
         await db.query(
-          'select project_type,platform,content_type,tags,post_result_id from social_credit_allocations where usage_id=$1',
+          'select project_type,platform,content_type,tags,post_result_id from team_social_credit_allocations where social_credit_usage_period_id=$1',
           [window],
         )
       ).rows,
@@ -316,11 +297,10 @@ suite('Quickstart X transactional ledger', () => {
     await expect(historical(result, true)).rejects.toThrow();
     expect(await usage()).toMatchObject({
       credits_used: '0',
-      backfilled_at: null,
     });
   });
 
-  it('links a consumed allocation to its saved result and preserves usage on result deletion', async () => {
+  it('retains the saved result ID and usage even after result deletion', async () => {
     const postId = await post();
     const providerId = randomUUID();
     const hold = await reserve(postId, false, account, false);
@@ -331,7 +311,7 @@ suite('Quickstart X transactional ledger', () => {
     const linkedResult = async () =>
       (
         await db.query<{ post_result_id: string | null }>(
-          'select post_result_id from social_credit_allocations where id=$1',
+          'select post_result_id from team_social_credit_allocations where id=$1',
           [hold.id],
         )
       ).rows[0].post_result_id;
@@ -343,64 +323,76 @@ suite('Quickstart X transactional ledger', () => {
     expect(await historical(duplicate, false)).toBe('existing');
     expect(await linkedResult()).toBe(result);
     await db.query('delete from social_post_results where id=$1', [result]);
-    expect(await linkedResult()).toBeNull();
+    expect(await linkedResult()).toBe(result);
     expect(await usage()).toMatchObject({ credits_used: '1' });
   });
 
-  it('ignores stale observations and preserves mid-cycle cap snapshots', async () => {
-    const observed = Date.now();
-    await sync('pro-2-5k', new Date(observed + 2).toISOString());
-    expect(await sync('pro-1k', new Date(observed + 1).toISOString())).toBe(
-      'stale',
-    );
-    await sync('pro-1k', new Date(observed + 3).toISOString());
+  it('updates an existing period policy without resetting usage and rejects unknown pairs', async () => {
+    const held = await reserve(await post());
+    await transition(held.id, 'consumed', randomUUID());
+    expect(await sync('pro-2-5k', undefined, 'v1')).toBe('active');
     expect(await usage()).toMatchObject({
-      credit_limit: 2500,
-      x_credit_limit: 1050,
-      x_link_credit_limit: 50,
+      credit_code: 'pro-2-5k',
+      credit_version: 'v1',
+      credits_used: '1',
+    });
+    expect(await sync('pro-2-5k', undefined, 'missing')).toBe('unavailable');
+    expect((await reserve(await post())).status).toBe('quota_unavailable');
+    expect(await sync('pro-1k', undefined, 'v1', 'trialing')).toBe('trialing');
+    expect(await usage()).toMatchObject({
+      credit_code: 'pro-1k',
+      credit_version: 'v1',
+      credits_used: '1',
     });
   });
 
-  it('selects the exact Stripe pair and clears assignments on cancellation or invalid metadata', async () => {
-    await db.query(
-      "insert into social_credits(code,version_key,credits,x_credits,x_link_credits) values('pro-1k',$1,50,4,2)",
-      [team],
-    );
-    const assignment = async () =>
-      (
-        await db.query<Record<string, unknown>>(
-          'select * from team_social_credits where team_id=$1',
-          [team],
-        )
-      ).rows[0];
-    expect(await sync('pro-1k', undefined, team)).toBe('active');
-    expect(await assignment()).toMatchObject({
-      credit_code: 'pro-1k',
-      credit_version_key: team,
-    });
-    expect(await sync(null, undefined, null, 'inactive')).toBe('inactive');
-    expect(await assignment()).toMatchObject({
-      status: 'inactive',
-      credit_code: null,
-      credit_version_key: null,
-      subscription_id: null,
-      start_at: null,
-      end_at: null,
-    });
-    expect((await reserve(await post())).status).toBe('quota_unavailable');
+  it('only blocks general publications for finite terminal policies with enforcement enabled', async () => {
+    for (let i = 0; i < 2; i++) {
+      const held = await reserve(
+        await post(),
+        false,
+        account,
+        false,
+        'image',
+        true,
+      );
+      await transition(held.id, 'consumed', randomUUID());
+    }
     expect(
-      await sync('pro-2-5k', undefined, 'v1', 'trialing', 'sub_reactivated'),
-    ).toBe('trialing');
-    expect(await assignment()).toMatchObject({
-      credit_code: 'pro-2-5k',
-      credit_version_key: 'v1',
-      subscription_id: 'sub_reactivated',
-    });
-    expect(await sync('pro-2-5k', undefined, 'missing')).toBe('unavailable');
-    expect(await assignment()).toMatchObject({
-      credit_code: null,
-      credit_version_key: null,
-      status: 'unavailable',
+      (await reserve(await post(), false, account, false, 'image', true))
+        .status,
+    ).toBe('quota_general');
+    expect((await reserve(await post(), false, account, false)).status).toBe(
+      'admitted',
+    );
+    await db.query(
+      'update team_social_credit_usage_periods set credits_used=1000 where id=$1',
+      [window],
+    );
+    await sync('pro-1k', undefined, 'v1');
+    expect(
+      (await reserve(await post(), false, account, false, 'image', true))
+        .status,
+    ).toBe('admitted');
+    await sync('legacy', undefined, 'v1');
+    expect(
+      (await reserve(await post(), false, account, true, 'image', true)).status,
+    ).toBe('admitted');
+  });
+
+  it('rejects mismatched Stripe products and accepts both versions for the mapped product', async () => {
+    expect(
+      await sync('pro-1k', undefined, 'v2', 'active', 'prod_TbqylmXOIhk6MZ'),
+    ).toBe('unavailable');
+    expect(
+      await sync('pro-1k', undefined, 'v1', 'active', 'prod_TbqyCjgORFIqrP'),
+    ).toBe('active');
+    expect(
+      await sync('pro-1k', undefined, 'v2', 'active', 'prod_TbqyCjgORFIqrP'),
+    ).toBe('active');
+    expect(await usage()).toMatchObject({
+      credit_code: 'pro-1k',
+      credit_version: 'v2',
     });
   });
 
@@ -417,15 +409,15 @@ suite('Quickstart X transactional ledger', () => {
         ).rows,
       ).toEqual([]);
       await expect(
-        client.query('select * from social_credit_allocations'),
+        client.query('select * from team_social_credit_allocations'),
       ).rejects.toThrow('permission denied');
       await client.query('rollback');
       await client.query('begin');
       await client.query('set local role authenticated');
       await expect(
-        client.query('select verify_team_credit_backfill($1,$2,now())', [
-          team,
+        client.query('select transition_team_credit($1,$2)', [
           window,
+          'consumed',
         ]),
       ).rejects.toThrow('permission denied');
     } finally {

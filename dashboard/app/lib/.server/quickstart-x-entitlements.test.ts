@@ -8,7 +8,7 @@ import { resolveProductLimits } from "./product-limits";
 describe("vendored dashboard catalog contract", () => {
   const plan = {
     code: "test",
-    version_key: "v1",
+    version: "v1",
     credits: 1234,
     x_credits: 17,
     x_link_credits: 2,
@@ -44,7 +44,7 @@ describe("vendored dashboard catalog contract", () => {
       }),
     ).toEqual(plan);
     expect(eq).toHaveBeenCalledWith("code", "test");
-    expect(eq).toHaveBeenCalledWith("version_key", "v1");
+    expect(eq).toHaveBeenCalledWith("version", "v1");
   });
   it("rejects an unknown version without falling back to v1", async () => {
     const { client, eq } = db(null, "active", null);
@@ -54,8 +54,8 @@ describe("vendored dashboard catalog contract", () => {
         limit_version_key: "v2",
       }),
     ).rejects.toThrow("test/v2");
-    expect(eq).toHaveBeenCalledWith("version_key", "v2");
-    expect(eq).not.toHaveBeenCalledWith("version_key", "v1");
+    expect(eq).toHaveBeenCalledWith("version", "v2");
+    expect(eq).not.toHaveBeenCalledWith("version", "v1");
   });
   it.each(["", " v2", "v2 "])(
     "rejects an invalid version %j",
@@ -118,7 +118,7 @@ describe("vendored dashboard catalog contract", () => {
       "sync_team_credits",
       expect.objectContaining({
         p_credit_code: "test",
-        p_credit_version_key: "v2",
+        p_credit_version: "v2",
         p_status: "active",
       }),
     );

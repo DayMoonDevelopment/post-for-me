@@ -5,6 +5,7 @@ import { Database, Json } from "../supabase.types";
 import { captureServerEvent, deterministicUuid } from "../lib/posthog";
 import { randomUUID } from "crypto";
 import { resolveProductLimits } from "./product-limits";
+import { policyKey, selectPolicyUpgrade } from "./social-credit-upgrade";
 
 export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 export const supabaseClient = createClient<Database>(
@@ -190,7 +191,7 @@ const retryTeamNotification = async (
 
 // Keep in sync with dashboard/app/lib/.server/stripe.constants.ts — same env
 // vars, same product/name/price shape, same filter for self-serve tiers only.
-// Post allowances come from product limit_code -> public.social_credits. Enterprise products
+// Post allowances come from product limit_code -> public.social_credit_policy. Enterprise products
 // are deliberately excluded: managed by hand, never auto-upgraded or targets.
 const PRICING_PRODUCTS = [
   {
@@ -236,6 +237,12 @@ const PRICING_PRODUCTS = [
 ].filter((tier) => tier.productId); // Filter out tiers without product IDs
 
 type PricingTier = (typeof PRICING_PRODUCTS)[number] & { posts: number };
+type UpgradeTier = {
+  productId: string;
+  name: string;
+  price: number | null;
+  posts: number | null;
+};
 
 export async function getPricingTiers(): Promise<PricingTier[]> {
   return (await Promise.all(PRICING_PRODUCTS.map(resolvePricingProduct))).sort(
@@ -793,55 +800,72 @@ const scheduleUpgrade = async ({
   currentPlanItem,
   currentPeriodEnd,
   nextTier,
+  policySchedule,
+  policyPriceId,
 }: {
   stripeCustomerId: string;
   subscription: Stripe.Subscription;
   currentPlanItem: Stripe.SubscriptionItem;
   currentPeriodEnd: number;
-  nextTier: PricingTier;
+  nextTier: UpgradeTier;
+  policySchedule?: Stripe.SubscriptionSchedule | null;
+  policyPriceId?: string;
 }): Promise<void> => {
-  const nextTierProduct = await stripe.products.retrieve(nextTier.productId);
-  const nextTierPriceId = getDefaultPriceId(nextTierProduct);
+  const nextTierPriceId =
+    policyPriceId ??
+    getDefaultPriceId(await stripe.products.retrieve(nextTier.productId));
 
-  const existingSchedules = (
-    await stripe.subscriptionSchedules.list({ customer: stripeCustomerId })
-  ).data.filter((entry) => entry.status === "active");
+  if (policySchedule === undefined) {
+    const existingSchedules = (
+      await stripe.subscriptionSchedules.list({ customer: stripeCustomerId })
+    ).data.filter((entry) => entry.status === "active");
 
-  for (const conflicting of existingSchedules.filter(
-    (entry) =>
-      entry.metadata?.[SCHEDULE_METADATA_KEY] !==
-      SCHEDULE_TYPE.USAGE_BASED_UPGRADE,
-  )) {
-    logger.warn(
-      "Releasing conflicting subscription schedule to proceed with usage-based upgrade",
-      {
-        schedule_id: conflicting.id,
-        schedule_type: conflicting.metadata?.[SCHEDULE_METADATA_KEY] ?? null,
-        subscription_id: subscription.id,
-        stripe_customer_id: stripeCustomerId,
-      },
-    );
+    for (const conflicting of existingSchedules.filter(
+      (entry) =>
+        entry.metadata?.[SCHEDULE_METADATA_KEY] !==
+        SCHEDULE_TYPE.USAGE_BASED_UPGRADE,
+    )) {
+      logger.warn(
+        "Releasing conflicting subscription schedule to proceed with usage-based upgrade",
+        {
+          schedule_id: conflicting.id,
+          schedule_type: conflicting.metadata?.[SCHEDULE_METADATA_KEY] ?? null,
+          subscription_id: subscription.id,
+          stripe_customer_id: stripeCustomerId,
+        },
+      );
+    }
+
+    // Stripe only allows one active schedule per subscription — release
+    // everything (not just prior upgrade schedules) so the create() below
+    // never fails due to a leftover addon-removal schedule.
+    await releaseSchedulesForCustomer({
+      stripeCustomerId,
+      criteria: { mode: "all" },
+    });
   }
 
-  // Stripe only allows one active schedule per subscription — release
-  // everything (not just prior upgrade schedules) so the create() below
-  // never fails due to a leftover addon-removal schedule.
-  await releaseSchedulesForCustomer({
-    stripeCustomerId,
-    criteria: { mode: "all" },
-  });
+  const schedule =
+    policySchedule ??
+    (await stripe.subscriptionSchedules.create({
+      from_subscription: subscription.id,
+    }));
 
-  const schedule = await stripe.subscriptionSchedules.create({
-    from_subscription: subscription.id,
-  });
-
-  const firstPhase = schedule.phases[0];
+  const firstPhase = policySchedule
+    ? schedule.phases.find(
+        (phase) =>
+          phase.end_date === currentPeriodEnd &&
+          phase.start_date < currentPeriodEnd,
+      )
+    : schedule.phases[0];
 
   if (!firstPhase) {
     logger.error("Missing subscription schedule phase", {
       schedule_id: schedule.id,
       subscription_id: subscription.id,
     });
+    if (policySchedule !== undefined)
+      throw new Error("Missing current phase for social credit upgrade");
     return;
   }
 
@@ -850,12 +874,19 @@ const scheduleUpgrade = async ({
     quantity: subscriptionItem.quantity ?? 1,
   }));
 
-  const nextPhaseItems = [
-    {
-      price: nextTierPriceId,
-      quantity: currentPlanItem.quantity ?? 1,
-    },
-  ];
+  const nextPhaseItems =
+    policySchedule !== undefined
+      ? subscription.items.data.map((item) => ({
+          price:
+            item.id === currentPlanItem.id ? nextTierPriceId : item.price.id,
+          quantity: item.quantity ?? 1,
+        }))
+      : [
+          {
+            price: nextTierPriceId,
+            quantity: currentPlanItem.quantity ?? 1,
+          },
+        ];
 
   await stripe.subscriptionSchedules.update(schedule.id, {
     metadata: { [SCHEDULE_METADATA_KEY]: SCHEDULE_TYPE.USAGE_BASED_UPGRADE },
@@ -910,7 +941,7 @@ const buildUsageEmailMetadata = ({
   currentLimit: number;
   currentPlanPostLimit: number | null;
   currentPlanName: string | null;
-  tier: PricingTier | null;
+  tier: UpgradeTier | null;
   tierRole: "suggested" | "updated";
   periodStart: string;
   transactionalEmailId: string;
@@ -974,9 +1005,9 @@ const sendSubscriptionAlert = ({
   teamName: string | null;
   usage: number;
   currentLimit: number;
-  planInfo: Awaited<ReturnType<typeof getSubscriptionPlanInfo>>;
+  planInfo: { postLimit: number | null; planName: string | null };
   usageWindow: TeamUsageWindow;
-  newTier: PricingTier;
+  newTier: UpgradeTier;
   message: string;
 }): Promise<void> =>
   maybeTriggerUsageNotification({
@@ -1012,6 +1043,7 @@ const trackUpgradeScheduled = async ({
   fromProductId,
   toTier,
   previousScheduledProductId,
+  previousScheduledLimit,
   usage,
   currentLimit,
 }: {
@@ -1019,8 +1051,9 @@ const trackUpgradeScheduled = async ({
   stripeCustomerId: string;
   subscription: Stripe.Subscription;
   fromProductId: string | null;
-  toTier: PricingTier;
+  toTier: UpgradeTier;
   previousScheduledProductId?: string | null;
+  previousScheduledLimit?: number | null;
   usage: number;
   currentLimit: number;
 }): Promise<void> => {
@@ -1037,14 +1070,15 @@ const trackUpgradeScheduled = async ({
       return;
     }
 
-    const pricingTiers = await getPricingTiers();
-    const postLimitOf = (productId: string | null | undefined) =>
-      productId
-        ? (pricingTiers.find((tier) => tier.productId === productId)?.posts ??
-          null)
-        : null;
-
     const isEscalation = previousScheduledProductId != null;
+    const priorLimit =
+      previousScheduledLimit !== undefined
+        ? previousScheduledLimit
+        : isEscalation
+          ? ((await getPricingTiers()).find(
+              (tier) => tier.productId === previousScheduledProductId,
+            )?.posts ?? null)
+          : null;
 
     await captureServerEvent({
       distinctId,
@@ -1056,11 +1090,9 @@ const trackUpgradeScheduled = async ({
         subscription_id: subscription.id,
         system_triggered: true,
         is_escalation: isEscalation,
-        from_post_limit: postLimitOf(fromProductId),
+        from_post_limit: fromProductId ? currentLimit : null,
         to_post_limit: toTier.posts,
-        previous_scheduled_post_limit: isEscalation
-          ? postLimitOf(previousScheduledProductId)
-          : null,
+        previous_scheduled_post_limit: priorLimit,
         usage_count: usage,
         current_limit: currentLimit,
       },
@@ -1469,6 +1501,179 @@ export const processWarningWindow = async (
   }
 };
 
+const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
+  const customer = window.stripe_customer_id;
+  if (!customer || isUpgradeExempt(window.team_id)) return;
+  const { data: period, error: periodError } = await supabaseClient
+    .from("team_social_credit_usage_periods")
+    .select("credit_code,credit_version,credits_used")
+    .eq("team_id", window.team_id)
+    .eq("start_at", window.start_at)
+    .eq("end_at", window.end_at)
+    .maybeSingle();
+  if (periodError) throw periodError;
+  if (!period) return;
+  const { data, error } = await supabaseClient
+    .from("social_credit_policy")
+    .select("*");
+  if (error) throw error;
+  const policies = new Map(data.map((p) => [policyKey(p.code, p.version), p]));
+  const activeKey = policyKey(period.credit_code, period.credit_version);
+  const active = policies.get(activeKey);
+  if (
+    !active ||
+    active.credits === null ||
+    !active.upgrade_to_code ||
+    period.credits_used <= active.credits
+  )
+    return;
+  const keyOfProduct = (product: Stripe.Product) =>
+    policyKey(
+      product.metadata.limit_code,
+      product.metadata.limit_version_key ?? "v1",
+    );
+  const subscriptions = await stripe.subscriptions.list({
+    customer,
+    status: "active",
+    limit: 2,
+    expand: ["data.items.data.price"],
+  });
+  if (subscriptions.has_more || subscriptions.data.length !== 1) return;
+  const subscription = await stripe.subscriptions.retrieve(
+    subscriptions.data[0].id,
+    { expand: ["items.data.price.product"] },
+  );
+  if (subscription.status !== "active") return;
+  if (hasScheduledCancellation(subscription)) return;
+  const matched = subscription.items.data.filter(
+    ({ price, current_period_start, current_period_end }) => {
+      const product = price.product;
+      return (
+        typeof product !== "string" &&
+        !product.deleted &&
+        (!active.stripe_product_id ||
+          product.id === active.stripe_product_id) &&
+        keyOfProduct(product) === activeKey &&
+        current_period_start * 1000 === Date.parse(window.start_at) &&
+        current_period_end * 1000 === Date.parse(window.end_at)
+      );
+    },
+  );
+  if (matched.length !== 1) return;
+  const [item] = matched;
+  const schedule = await getActiveScheduleForSubscription(
+    customer,
+    subscription.id,
+  );
+  let scheduledKey: string | undefined;
+  let scheduledProductId: string | undefined;
+  if (schedule) {
+    if (
+      schedule.metadata?.[SCHEDULE_METADATA_KEY] !==
+      SCHEDULE_TYPE.USAGE_BASED_UPGRADE
+    )
+      return;
+    const phase = schedule.phases.find(
+      (p) => p.start_date >= item.current_period_end,
+    );
+    if (!phase) return;
+    const candidates = [];
+    for (const { price } of phase.items) {
+      const id = await getProductIdFromPrice(price as string | Stripe.Price);
+      if (!id || id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
+      const product = await stripe.products.retrieve(id);
+      if (product.deleted) continue;
+      const key = keyOfProduct(product);
+      const policy = policies.get(key);
+      if (
+        policy &&
+        (!policy.stripe_product_id || policy.stripe_product_id === id)
+      )
+        candidates.push({ id, key });
+    }
+    if (candidates.length !== 1) return;
+    scheduledKey = candidates[0].key;
+    scheduledProductId = candidates[0].id;
+  }
+  const target = selectPolicyUpgrade(
+    active,
+    policies,
+    period.credits_used,
+    scheduledKey,
+  );
+  if (!target) return;
+  if (
+    !target.stripe_product_id ||
+    target.stripe_product_id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID
+  )
+    throw new Error(
+      `No eligible Stripe product mapped to ${target.code}/${target.version}`,
+    );
+  const product = await stripe.products.retrieve(target.stripe_product_id);
+  if (
+    product.deleted ||
+    !product.active ||
+    keyOfProduct(product) !== policyKey(target.code, target.version)
+  )
+    throw new Error(
+      `Stripe product does not select ${target.code}/${target.version}`,
+    );
+  const price = await stripe.prices.retrieve(getDefaultPriceId(product));
+  if (
+    !price.active ||
+    !price.recurring ||
+    (await getProductIdFromPrice(price)) !== product.id ||
+    price.currency !== item.price.currency ||
+    price.recurring.interval !== item.price.recurring?.interval ||
+    price.recurring.interval_count !== item.price.recurring?.interval_count
+  )
+    throw new Error(`Invalid recurring Stripe default price for ${product.id}`);
+  const tier = {
+    productId: product.id,
+    name: product.name,
+    price: price.unit_amount === null ? null : price.unit_amount / 100,
+    posts: target.credits,
+  };
+  await scheduleUpgrade({
+    stripeCustomerId: customer,
+    subscription,
+    currentPlanItem: item,
+    currentPeriodEnd: item.current_period_end,
+    nextTier: tier,
+    policySchedule: schedule,
+    policyPriceId: price.id,
+  });
+  const source = item.price.product;
+  const sourceId = typeof source === "string" ? source : source.id;
+  await sendSubscriptionAlert({
+    teamId: window.team_id,
+    teamName: window.team_name,
+    usage: period.credits_used,
+    currentLimit: active.credits,
+    planInfo: {
+      planName:
+        typeof source === "string" || source.deleted ? null : source.name,
+      postLimit: active.credits,
+    },
+    usageWindow: window,
+    newTier: tier,
+    message: `Usage exceeded the post allowance. ${tier.name} is scheduled for the next billing period.`,
+  });
+  await trackUpgradeScheduled({
+    teamId: window.team_id,
+    stripeCustomerId: customer,
+    subscription,
+    fromProductId: sourceId,
+    toTier: tier,
+    previousScheduledProductId: scheduledProductId,
+    previousScheduledLimit: scheduledKey
+      ? (policies.get(scheduledKey)?.credits ?? null)
+      : null,
+    usage: period.credits_used,
+    currentLimit: active.credits,
+  });
+};
+
 export const processUsageLimits = schedules.task({
   cron: { pattern: "*/5 * * * *", environments: ["PRODUCTION"] },
   id: "process-usage-limits",
@@ -1477,6 +1682,26 @@ export const processUsageLimits = schedules.task({
   run: async () => {
     try {
       logger.info("Starting usage limit processing");
+
+      if (process.env.SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED === "true") {
+        const { data, error } = await supabaseClient.rpc(
+          "get_social_credit_periods_over_threshold",
+          { p_threshold: 100 },
+        );
+        if (error) throw error;
+        for (const window of data) {
+          if (window.count <= window.limit) continue;
+          try {
+            await processPolicyUpgrade(window);
+          } catch (error) {
+            logger.error("Social credit policy upgrade failed", {
+              teamId: window.team_id,
+              error,
+            });
+          }
+        }
+        return;
+      }
 
       // One fetch, one snapshot: every in-window team at/over the lowest
       // warning threshold. Which bucket a team lands in (strictly over the

@@ -8,11 +8,10 @@ import { ProductLimitConfigurationError } from "./product-limits";
 // Supabase's SQL RETURNS TABLE generator does not preserve nullable columns.
 export type QuickstartXUsage = Omit<
   Database["public"]["Functions"]["get_current_x_credit_usage"]["Returns"][number],
-  "total_limit" | "link_limit" | "backfilled_at"
+  "total_limit" | "link_limit"
 > & {
   total_limit: number | null;
   link_limit: number | null;
-  backfilled_at: string | null;
 };
 
 /** Read current Stripe state, never a webhook's potentially stale snapshot. */
@@ -90,6 +89,7 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     end: new Date(end * 1000).toISOString(),
     status: subscription.status,
     metadata: product.metadata,
+    productId: product.id,
     requireUncapped: product.id === process.env.STRIPE_API_PRODUCT_ID,
   };
 }
@@ -120,12 +120,12 @@ export async function syncTeamEntitlement(
     p_status: entitlement?.status ?? "inactive",
     p_observed_at: observedAt,
     ...(entitlement && {
-      p_subscription_id: entitlement.subscriptionId,
       p_start_at: entitlement.start,
       p_end_at: entitlement.end,
       p_credit_code: entitlement.metadata.limit_code,
-      p_credit_version_key: entitlement.metadata.limit_version_key ?? "v1",
+      p_credit_version: entitlement.metadata.limit_version_key ?? "v1",
       p_require_uncapped: entitlement.requireUncapped,
+      p_stripe_product_id: entitlement.productId,
     }),
   });
   if (error) throw error;

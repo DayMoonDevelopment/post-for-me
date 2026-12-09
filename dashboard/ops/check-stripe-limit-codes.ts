@@ -20,8 +20,8 @@ const products = [
 ];
 const db = createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 const { data: credits, error } = await db
-  .from("social_credits")
-  .select("code,version_key,x_credits")
+  .from("social_credit_policy")
+  .select("code,version,stripe_product_id,x_credits,x_link_credits")
   .in(
     "code",
     products.map(({ limitCode }) => limitCode),
@@ -49,12 +49,23 @@ const results = await Promise.all(
         if (actual !== limitCode)
           problems.push("Incorrect Stripe product limit_code");
         const plan = credits.find(
-          (row) => row.code === actual && row.version_key === version,
+          (row) => row.code === actual && row.version === version,
         );
         if (!plan)
-          problems.push("Stripe code/version pair missing from social_credits");
-        else if (productId === STRIPE_API_PRODUCT_ID && plan.x_credits !== null)
-          problems.push("Legacy product must select an uncapped pair");
+          problems.push(
+            "Stripe code/version pair missing from social_credit_policy",
+          );
+        else {
+          if (plan.stripe_product_id !== productId)
+            problems.push(
+              "Policy Stripe product mapping does not match the configured product",
+            );
+          if (
+            productId === STRIPE_API_PRODUCT_ID &&
+            (plan.x_credits !== null || plan.x_link_credits !== null)
+          )
+            problems.push("Legacy product must select an uncapped pair");
+        }
       }
     } catch (error) {
       problems.push(

@@ -19,15 +19,15 @@ suite('Versioned credit catalog', () => {
   });
   afterEach(async () => {
     if (code)
-      await db.query('delete from social_credits where code=$1', [code]);
+      await db.query('delete from social_credit_policy where code=$1', [code]);
   });
   afterAll(async () => {
     await db.end();
   });
 
-  it('seeds v1 tiers with the configured enterprise X caps', async () => {
+  it('seeds v2 tiers with the configured enterprise X caps', async () => {
     const { rows } = await db.query(
-      "select code,credits,x_credits,x_link_credits from social_credits where version_key='v1' and code in ($1,$2,$3)",
+      "select code,credits,x_credits,x_link_credits from social_credit_policy where version='v2' and code in ($1,$2,$3)",
       ['pro-1k', 'enterprise-300k', 'legacy'],
     );
     expect(rows).toEqual(
@@ -53,25 +53,59 @@ suite('Versioned credit catalog', () => {
       ]),
     );
   });
+  it('shares products and general allowances but keeps v1 uncapped and upgrades within each version', async () => {
+    const { rows } =
+      await db.query(`select a.code, a.stripe_product_id, a.upgrade_to_code,
+      a.upgrade_to_version as v1_upgrade, b.upgrade_to_version as v2_upgrade,
+      a.x_credits is null and a.x_link_credits is null as v1_uncapped,
+      a.stripe_product_id is not distinct from b.stripe_product_id as same_product,
+      a.credits is not distinct from b.credits as same_credits
+      from social_credit_policy a join social_credit_policy b on a.code=b.code
+      where a.version='v1' and b.version='v2'`);
+    expect(rows).toHaveLength(10);
+    for (const row of rows) {
+      expect(row).toMatchObject({
+        v1_uncapped: true,
+        same_product: true,
+        same_credits: true,
+      });
+    }
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'pro-1k',
+          stripe_product_id: 'prod_TbqyCjgORFIqrP',
+          upgrade_to_code: 'pro-2-5k',
+          v1_upgrade: 'v1',
+          v2_upgrade: 'v2',
+        }),
+        expect.objectContaining({
+          code: 'pro-200k',
+          upgrade_to_code: null,
+          v1_upgrade: null,
+          v2_upgrade: null,
+        }),
+      ]),
+    );
+  });
   it('accepts multiple versions but rejects duplicate pairs and invalid caps', async () => {
     await db.query(
-      "insert into social_credits(code,version_key) values($1,'v1'),($1,'v2')",
+      "insert into social_credit_policy(code,version) values($1,'v1'),($1,'v2')",
       [code],
     );
     await expect(
-      db.query("insert into social_credits(code,version_key) values($1,'v1')", [
-        code,
-      ]),
+      db.query(
+        "insert into social_credit_policy(code,version) values($1,'v1')",
+        [code],
+      ),
     ).rejects.toThrow();
     for (const caps of [
       [1, 2],
       [-1, 0],
-      [null, 1],
-      [1, null],
     ]) {
       await expect(
         db.query(
-          "insert into social_credits(code,version_key,x_credits,x_link_credits) values($1,'invalid',$2,$3)",
+          "insert into social_credit_policy(code,version,x_credits,x_link_credits) values($1,'invalid',$2,$3)",
           [code, ...caps],
         ),
       ).rejects.toThrow();
@@ -84,7 +118,7 @@ suite('Versioned credit catalog', () => {
       await client.query('set local role authenticated');
       await expect(
         client.query(
-          "insert into social_credits(code,version_key) values('unauthorized','v1')",
+          "insert into social_credit_policy(code,version) values('unauthorized','v1')",
         ),
       ).rejects.toMatchObject({ code: '42501' });
     } finally {

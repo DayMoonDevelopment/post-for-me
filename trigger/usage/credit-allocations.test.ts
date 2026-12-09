@@ -39,10 +39,10 @@ describe("team credit admission", () => {
         "reserve_team_credit",
         expect.objectContaining({ p_enforce: false, p_has_link: true }),
       );
-      await hold.transition("submitting");
+      await hold.transition("released");
       expect(rpc).toHaveBeenCalledWith(
         "transition_team_credit",
-        expect.objectContaining({ p_id: 1, p_status: "submitting" }),
+        expect.objectContaining({ p_id: 1, p_status: "released" }),
       );
     }
   });
@@ -58,6 +58,24 @@ describe("team credit admission", () => {
     ).resolves.toBeNull();
     delete process.env[flag];
     await expect(reserveTeamCredit(client, scope)).resolves.toBeNull();
+  });
+
+  test("initializes a missing billing period and retries admission once", async () => {
+    const reply = mock()
+      .mockResolvedValueOnce({ data: { status: "quota_unavailable" } })
+      .mockResolvedValueOnce({ data: { status: "admitted", id: 1 } });
+    const rpc = mock(() => ({ abortSignal: reply }));
+    const initialize = mock(async () => {});
+    const hold = await reserveTeamCredit(
+      { rpc } as never,
+      scope,
+      false,
+      "text",
+      initialize,
+    );
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(hold).toHaveProperty("transition");
   });
 });
 

@@ -57,6 +57,7 @@ mock.module("@supabase/supabase-js", () => ({ createClient: () => ({
     }
     expect(name).toBe("transition_team_credit");
     expect(args.p_id).toBe(7);
+    expect(args.p_post_result_id).toBe("new-result");
     events.push(args.p_status);
     if (args.p_status === "consumed") {
       expect(args.p_provider_post_id).toBe("provider-id");
@@ -80,7 +81,7 @@ const result = await postToPlatform.run({ teamId: "team", projectId: "project", 
     access_token_expires_at: new Date(Date.now() + 30 * 86400_000), social_provider_metadata: { connection_type: "oauth2" } },
   appCredentials: { app_id: "app", app_secret: "secret" }, caption: trimmedLink ? expectedText + " https://example.com" : expectedText,
   media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
-expect(linkedResults).toEqual(!result.success ? [] : [scenario === "replay" ? "old-result" : "new-result"]);
+expect(linkedResults).toEqual(scenario === "replay" ? ["old-result"] : []);
 if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve"]);
   if (scenario === "quota") expect(result.details.x_quota).toEqual({ code: "quota_link", cap: 20, reset_at: "reset" });
@@ -93,14 +94,14 @@ if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve", "upload", "released"]);
 } else if (["timeout", "server-error", "rejected"].includes(scenario)) {
   expect(result.success).toBe(false);
-  expect(events).toEqual(["reserve", "upload", "submitting", "tweet", scenario === "rejected" ? "released" : "ambiguous"]);
+  expect(events).toEqual(["reserve", "upload", "tweet", ...(scenario === "rejected" ? ["released"] : [])]);
 } else if (general) {
   expect(result.success).toBe(true);
-  expect(events).toEqual(["reserve", "submitting", "publish", "consumed"]);
+  expect(events).toEqual(["reserve", "publish", "consumed"]);
   expect(sideEffects).toEqual(["meter", "increment-team-usage", "process-webhooks"]);
 } else {
-  expect(result.success).toBe(true); expect(result.details.quota_recording_pending).toBe(scenario === "finalize-failure");
-  expect(events).toEqual(["reserve", "upload", "submitting", "tweet", "consumed"]);
+  expect(result.success).toBe(true);
+  expect(events).toEqual(["reserve", "upload", "tweet", "consumed"]);
   expect(sideEffects).toEqual(["meter", "increment-team-usage", "process-webhooks"]);
 }
 `;

@@ -83,12 +83,6 @@ export function QuickstartXUsage({
               </time>
               .
             </p>
-            {!usage.backfilled_at ? (
-              <p>
-                Historical usage is still being initialized; these counts may be
-                incomplete.
-              </p>
-            ) : null}
           </>
         ) : null}
         <p>

@@ -8,7 +8,6 @@ import { tasks, wait } from "@trigger.dev/sdk";
 import type { uploadTwitterMedia } from "../uploads/upload-twitter-media";
 import * as twitterText from "twitter-text";
 import type { ParseTweetOptions } from "twitter-text";
-import type { CreditHold } from "../../usage/credit-allocations";
 import {
   PlatformAppCredentials,
   PostMedia,
@@ -141,7 +140,6 @@ export class TwitterPostClient extends PostClient {
     media,
     platformConfig,
     preparedContent,
-    creditHold,
   }: {
     postId: string;
     account: SocialAccount;
@@ -149,7 +147,6 @@ export class TwitterPostClient extends PostClient {
     media: PostMedia[];
     platformConfig: TwitterConfiguration;
     preparedContent?: ReturnType<typeof classifyXContent>;
-    creditHold?: CreditHold | null;
   }) {
     let submitted = false;
     try {
@@ -225,7 +222,6 @@ export class TwitterPostClient extends PostClient {
         postRequest: postPayload,
       });
 
-      await creditHold?.transition("submitting");
       submitted = true;
       const tweet = await twitterClient.v2.tweet(postPayload);
 
@@ -241,35 +237,20 @@ export class TwitterPostClient extends PostClient {
         provider_post_url: `https://twitter.com/user/status/${tweet.data.id}`,
         details: {
           trimmed,
-          quota_recording_pending: false,
           requests: this.requests,
           responses: this.responses,
         },
       };
-      if (creditHold) {
-        try {
-          await creditHold.transition("consumed", result);
-        } catch {
-          // Never turn a known success into a failure or release its hold. The
-          // saved success/provider ID allows the backfill to reconcile it later.
-          result.details["quota_recording_pending"] = true;
-        }
-      }
       return result;
     } catch (error) {
-      if (creditHold) {
-        const definitive =
-          !submitted ||
-          (typeof error.code === "number" &&
-            error.code >= 400 &&
-            error.code < 500 &&
-            error.code !== 408);
-        try {
-          await creditHold.transition(definitive ? "released" : "ambiguous");
-        } catch {
-          /* Retain the durable hold when the database cannot confirm release. */
-        }
-      }
+      const uncertain =
+        submitted &&
+        !(
+          typeof error.code === "number" &&
+          error.code >= 400 &&
+          error.code < 500 &&
+          error.code !== 408
+        );
       console.error(
         `Error posting to Twitter for account ${account.id} :`,
         error.message,
@@ -290,7 +271,7 @@ export class TwitterPostClient extends PostClient {
           ...(preparedContent
             ? {
                 x_quota: {
-                  code: submitted
+                  code: uncertain
                     ? "publication_pending_reconciliation"
                     : "quota_or_publication_failure",
                 },

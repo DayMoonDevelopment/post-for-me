@@ -22,7 +22,7 @@ const { rows, retrieve, single, db } = vi.hoisted(() => {
   }));
   const single = vi.fn(async (code: string) => ({
     data: rows.has(code)
-      ? { code, version_key: "v1", credits: rows.get(code) }
+      ? { code, version: "v1", credits: rows.get(code) }
       : null,
     error: rows.has(code) ? null : new Error("unknown code"),
   }));

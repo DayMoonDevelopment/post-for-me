@@ -122,7 +122,15 @@ export const backfillTeamCreditUsage = task({
         }
         if (dryRun) {
           const plan = await resolveProductLimits(db, entitlement.metadata);
-          if (entitlement.requireUncapped && plan.x_credits !== null)
+          if (
+            plan.stripe_product_id &&
+            plan.stripe_product_id !== entitlement.productId
+          )
+            throw new Error("Stripe product does not match the credit policy");
+          if (
+            entitlement.requireUncapped &&
+            (plan.x_credits !== null || plan.x_link_credits !== null)
+          )
             throw new Error("Legacy products must be uncapped");
         }
         const { start, end } = entitlement;
@@ -137,7 +145,7 @@ export const backfillTeamCreditUsage = task({
         const cutoff = checkpoint?.cutoff ?? new Date().toISOString();
         let cursor = checkpoint?.result_after ?? "";
         const { data: usage, error: usageError } = await db
-          .from("team_social_credit_usage")
+          .from("team_social_credit_usage_periods")
           .select("id")
           .eq("team_id", team.id)
           .eq("start_at", start)
@@ -248,19 +256,11 @@ export const backfillTeamCreditUsage = task({
               } satisfies Checkpoint,
             };
         }
-        let status = unresolved ? "unresolved" : "dry_run_complete";
-        if (!dryRun && !unresolved && usage) {
-          const { data, error: verifyError } = await db.rpc(
-            "verify_team_credit_backfill",
-            {
-              p_team_id: team.id,
-              p_usage_id: usage.id,
-              p_cutoff: cutoff,
-            },
-          );
-          if (verifyError) throw verifyError;
-          status = data ? "verified" : "coverage_changed_retry";
-        }
+        const status = unresolved
+          ? "unresolved"
+          : dryRun
+            ? "dry_run_complete"
+            : "complete";
         reports.push({ team_id: team.id, status, unresolved });
       } catch (error) {
         logger.error("Team credit backfill incomplete; retry this team", {
