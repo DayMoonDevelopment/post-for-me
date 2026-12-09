@@ -1,30 +1,33 @@
-// Keep the database sync contract aligned with the dashboard Stripe webhook.
-import type Stripe from 'stripe';
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database } from '../../../../supabase';
-
-export class ProductLimitConfigurationError extends Error {}
+import type Stripe from "stripe";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import type { Database } from "../supabase.types";
+import { ProductLimitConfigurationError } from "./product-limits";
 
 /** Read current Stripe state, never a webhook's potentially stale snapshot. */
-async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
+export async function resolveStripeCreditUsagePeriod(
+  stripe: Stripe,
+  customerId: string,
+) {
   const subscriptions = await stripe.subscriptions.list({
     customer: customerId,
-    status: 'all',
+    status: "all",
     limit: 100,
   });
   const active = subscriptions.data.filter(
-    (s) => s.status === 'active' || s.status === 'trialing',
+    (s) => s.status === "active" || s.status === "trialing",
   );
   if (subscriptions.has_more || active.length > 1)
     throw new ProductLimitConfigurationError(
-      'Cannot verify a unique active billing subscription',
+      "Cannot verify a unique active billing subscription",
     );
   if (active.length === 0) return null;
   const subscription = await stripe.subscriptions.retrieve(active[0].id, {
-    expand: ['items.data.price.product'],
+    expand: ["items.data.price.product"],
   });
-  if (subscription.status !== 'active' && subscription.status !== 'trialing')
-    throw new Error('Billing subscription changed during entitlement sync');
+  if (subscription.status !== "active" && subscription.status !== "trialing")
+    throw new Error(
+      "Billing subscription changed during social credit usage period sync",
+    );
   const candidates: {
     item: Stripe.SubscriptionItem;
     product: Stripe.Product;
@@ -33,17 +36,17 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     [];
   for (const item of subscription.items.data) {
     const id =
-      typeof item.price.product === 'string'
+      typeof item.price.product === "string"
         ? item.price.product
         : item.price.product.id;
     if (id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
     const product =
-      typeof item.price.product === 'string'
+      typeof item.price.product === "string"
         ? await stripe.products.retrieve(id)
         : item.price.product;
-    if ('deleted' in product && product.deleted)
+    if ("deleted" in product && product.deleted)
       throw new ProductLimitConfigurationError(
-        'Deleted billing subscription product',
+        "Deleted billing subscription product",
       );
     products.push({ item, product });
     if (
@@ -59,7 +62,7 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     candidates.push(products[0]);
   if (candidates.length !== 1)
     throw new ProductLimitConfigurationError(
-      'Cannot verify a unique entitlement product',
+      "Cannot verify a unique Stripe product for the credit policy",
     );
   const { item, product } = candidates[0];
   const start = item.current_period_start;
@@ -72,7 +75,7 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     end <= now ||
     end <= start
   ) {
-    throw new Error('Invalid active billing period');
+    throw new Error("Invalid active billing period");
   }
   return {
     subscriptionId: subscription.id,
@@ -85,44 +88,50 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
   };
 }
 
-export async function syncTeamEntitlement(
+export async function syncTeamSocialCreditUsagePeriod(
   supabase: SupabaseClient<Database>,
   stripe: Stripe,
   teamId: string,
   customerId: string,
 ) {
   const observedAt = new Date().toISOString();
-  let entitlement: Awaited<ReturnType<typeof resolveTeamEntitlement>>;
+  let usagePeriod: Awaited<ReturnType<typeof resolveStripeCreditUsagePeriod>>;
   try {
-    entitlement = await resolveTeamEntitlement(stripe, customerId);
+    usagePeriod = await resolveStripeCreditUsagePeriod(stripe, customerId);
   } catch (error) {
     if (error instanceof ProductLimitConfigurationError) {
-      const { error: syncError } = await supabase.rpc('sync_team_credits', {
-        p_team_id: teamId,
-        p_status: 'unavailable',
-        p_observed_at: observedAt,
-      });
+      const { error: syncError } = await supabase.rpc(
+        "sync_team_social_credit_usage_period",
+        {
+          p_team_id: teamId,
+          p_status: "unavailable",
+          p_observed_at: observedAt,
+        },
+      );
       if (syncError) throw syncError;
     }
     throw error;
   }
-  const { data, error } = await supabase.rpc('sync_team_credits', {
-    p_team_id: teamId,
-    p_status: entitlement?.status ?? 'inactive',
-    p_observed_at: observedAt,
-    ...(entitlement && {
-      p_start_at: entitlement.start,
-      p_end_at: entitlement.end,
-      p_credit_code: entitlement.metadata.limit_code,
-      p_credit_version: entitlement.metadata.limit_version_key ?? 'v1',
-      p_require_uncapped: entitlement.requireUncapped,
-      p_stripe_product_id: entitlement.productId,
-    }),
-  });
+  const { data, error } = await supabase.rpc(
+    "sync_team_social_credit_usage_period",
+    {
+      p_team_id: teamId,
+      p_status: usagePeriod?.status ?? "inactive",
+      p_observed_at: observedAt,
+      ...(usagePeriod && {
+        p_start_at: usagePeriod.start,
+        p_end_at: usagePeriod.end,
+        p_credit_code: usagePeriod.metadata.limit_code,
+        p_credit_version: usagePeriod.metadata.limit_version_key ?? "v1",
+        p_require_uncapped: usagePeriod.requireUncapped,
+        p_stripe_product_id: usagePeriod.productId,
+      }),
+    },
+  );
   if (error) throw error;
-  if (data === 'unavailable')
+  if (data === "unavailable")
     throw new ProductLimitConfigurationError(
-      'Stripe product does not select an eligible credit catalog pair',
+      "Stripe product does not select an eligible credit catalog pair",
     );
-  return { entitlement, applied: data !== 'stale' };
+  return { usagePeriod, applied: data !== "stale" };
 }

@@ -7,8 +7,8 @@ const { sync, updateKeys, track, legacySync, list } = vi.hoisted(() => ({
   legacySync: vi.fn(),
   list: vi.fn(),
 }));
-vi.mock("~/lib/.server/quickstart-x-entitlements", () => ({
-  syncTeamEntitlement: sync,
+vi.mock("~/lib/.server/team-social-credit-usage-period", () => ({
+  syncTeamSocialCreditUsagePeriod: sync,
 }));
 vi.mock("~/lib/.server/stripe", () => ({
   stripe: { subscriptions: { list } },
@@ -37,13 +37,13 @@ const event = (type: string, status: string) =>
 
 beforeEach(() => {
   vi.clearAllMocks();
-  sync.mockResolvedValue({ applied: true, entitlement: { status: "active" } });
+  sync.mockResolvedValue({ applied: true, usagePeriod: { status: "active" } });
   list.mockImplementation(async ({ status }) => ({
     data: status === "active" ? [{}] : [],
   }));
 });
 
-describe("team entitlement webhook", () => {
+describe("team social credit usage period webhook", () => {
   it.each(["created", "updated", "deleted"])(
     "refreshes current customer state on %s",
     async (kind) => {
@@ -67,7 +67,7 @@ describe("team entitlement webhook", () => {
 
   it("disables keys when current customer billing is inactive", async () => {
     list.mockResolvedValue({ data: [] });
-    sync.mockResolvedValueOnce({ applied: true, entitlement: null });
+    sync.mockResolvedValueOnce({ applied: true, usagePeriod: null });
     await handleSubscriptionEvent(
       event("customer.subscription.updated", "active"),
       db,
@@ -79,8 +79,8 @@ describe("team entitlement webhook", () => {
     );
   });
 
-  it("still reconciles key access when the entitlement write is stale", async () => {
-    sync.mockResolvedValueOnce({ applied: false, entitlement: null });
+  it("still reconciles key access when the social credit usage period write is stale", async () => {
+    sync.mockResolvedValueOnce({ applied: false, usagePeriod: null });
     await handleSubscriptionEvent(
       event("customer.subscription.deleted", "canceled"),
       db,
@@ -92,7 +92,7 @@ describe("team entitlement webhook", () => {
     );
   });
 
-  it("propagates entitlement errors for webhook retry", async () => {
+  it("propagates social credit usage period sync errors for webhook retry", async () => {
     sync.mockRejectedValueOnce(new Error("Billing unavailable"));
     await expect(
       handleSubscriptionEvent(
@@ -122,7 +122,7 @@ describe("team entitlement webhook", () => {
     expect(legacySync).toHaveBeenCalledWith(input.data.object, db);
   });
 
-  it("retries Unkey even after an entitlement write already succeeded", async () => {
+  it("retries Unkey even after an social credit usage period write already succeeded", async () => {
     const input = event("customer.subscription.created", "active");
     updateKeys.mockRejectedValueOnce(new Error("Unkey unavailable"));
     await expect(handleSubscriptionEvent(input, db)).rejects.toThrow(

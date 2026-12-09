@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
-import { syncTeamEntitlement } from "./quickstart-x-entitlements";
+import { syncTeamSocialCreditUsagePeriod } from "./team-social-credit-usage-period";
 import { resolveProductLimits } from "./product-limits";
 
 describe("vendored dashboard catalog contract", () => {
@@ -112,10 +112,10 @@ describe("vendored dashboard catalog contract", () => {
     } as unknown as Stripe;
     const { client, rpc, from } = db();
     expect(
-      await syncTeamEntitlement(client, stripe, "team", "customer"),
-    ).toMatchObject({ entitlement: { subscriptionId: "sub" }, applied: true });
+      await syncTeamSocialCreditUsagePeriod(client, stripe, "team", "customer"),
+    ).toMatchObject({ usagePeriod: { subscriptionId: "sub" }, applied: true });
     expect(rpc).toHaveBeenCalledWith(
-      "sync_team_credits",
+      "sync_team_social_credit_usage_period",
       expect.objectContaining({
         p_credit_code: "test",
         p_credit_version: "v2",
@@ -125,7 +125,7 @@ describe("vendored dashboard catalog contract", () => {
     expect(from).not.toHaveBeenCalled();
   });
 
-  it("clears active entitlement when the customer no longer has an active subscription", async () => {
+  it("closes the active social credit usage period when the customer no longer has an active subscription", async () => {
     const stripe = {
       subscriptions: {
         list: async () => ({ data: [{ status: "canceled" }], has_more: false }),
@@ -133,9 +133,9 @@ describe("vendored dashboard catalog contract", () => {
     } as unknown as Stripe;
     const { client, rpc } = db(null, "inactive");
     expect(
-      await syncTeamEntitlement(client, stripe, "team", "customer"),
-    ).toMatchObject({ entitlement: null });
-    expect(rpc).toHaveBeenCalledWith("sync_team_credits", {
+      await syncTeamSocialCreditUsagePeriod(client, stripe, "team", "customer"),
+    ).toMatchObject({ usagePeriod: null });
+    expect(rpc).toHaveBeenCalledWith("sync_team_social_credit_usage_period", {
       p_team_id: "team",
       p_status: "inactive",
       p_observed_at: expect.any(String),

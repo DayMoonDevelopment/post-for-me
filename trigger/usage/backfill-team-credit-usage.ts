@@ -6,9 +6,9 @@ import { classifyXContent } from "../posting/platforms/twitter-post-client";
 import type { Database, Json } from "../supabase.types";
 import { resolveProductLimits } from "./product-limits";
 import {
-  resolveTeamEntitlement,
-  syncTeamEntitlement,
-} from "./team-entitlement";
+  resolveStripeCreditUsagePeriod,
+  syncTeamSocialCreditUsagePeriod,
+} from "./team-social-credit-usage-period";
 
 const object = (value: Json | undefined) =>
   value && typeof value === "object" && !Array.isArray(value) ? value : null;
@@ -104,15 +104,20 @@ export const backfillTeamCreditUsage = task({
         const customer = team.stripe_customer_id;
         const sync =
           customer && !dryRun
-            ? await syncTeamEntitlement(db, stripe, team.id, customer)
+            ? await syncTeamSocialCreditUsagePeriod(
+                db,
+                stripe,
+                team.id,
+                customer,
+              )
             : null;
         if (sync && !sync.applied)
           throw new Error("Stale billing observation; retry this team");
-        const entitlement =
+        const usagePeriod =
           dryRun && customer
-            ? await resolveTeamEntitlement(stripe, customer)
-            : sync?.entitlement;
-        if (!entitlement) {
+            ? await resolveStripeCreditUsagePeriod(stripe, customer)
+            : sync?.usagePeriod;
+        if (!usagePeriod) {
           reports.push({
             team_id: team.id,
             status: "no_current_billing_period",
@@ -121,19 +126,19 @@ export const backfillTeamCreditUsage = task({
           continue;
         }
         if (dryRun) {
-          const plan = await resolveProductLimits(db, entitlement.metadata);
+          const plan = await resolveProductLimits(db, usagePeriod.metadata);
           if (
             plan.default_stripe_product_id &&
-            plan.default_stripe_product_id !== entitlement.productId
+            plan.default_stripe_product_id !== usagePeriod.productId
           )
             throw new Error("Stripe product does not match the credit policy");
           if (
-            entitlement.requireUncapped &&
+            usagePeriod.requireUncapped &&
             (plan.x_credits !== null || plan.x_link_credits !== null)
           )
             throw new Error("Legacy products must be uncapped");
         }
-        const { start, end } = entitlement;
+        const { start, end } = usagePeriod;
         const checkpoint = resume?.team_id === team.id ? resume : undefined;
         if (
           checkpoint &&

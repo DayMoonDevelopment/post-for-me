@@ -29,7 +29,7 @@ import {
   reserveTeamCredit,
   transitionCreditBestEffort,
 } from "../usage/credit-allocations";
-import { syncTeamEntitlement } from "../usage/team-entitlement";
+import { syncTeamSocialCreditUsagePeriod } from "../usage/team-social-credit-usage-period";
 import type { CreditHold } from "../usage/credit-allocations";
 import { XQuotaError } from "../usage/x-quota-error";
 
@@ -341,7 +341,7 @@ export const postToPlatform = task({
             : "text",
         stripeCustomerId
           ? async () => {
-              await syncTeamEntitlement(
+              await syncTeamSocialCreditUsagePeriod(
                 supabaseClient,
                 stripe,
                 teamId,

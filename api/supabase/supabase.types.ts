@@ -1508,7 +1508,7 @@ export type Database = {
         }
         Returns: Json
       }
-      sync_team_credits: {
+      sync_team_social_credit_usage_period: {
         Args: {
           p_credit_code?: string
           p_credit_version?: string

@@ -1,4 +1,4 @@
-// Vendored from trigger/usage/team-entitlement.ts. Keep the metadata
+// Vendored from trigger/usage/team-social-credit-usage-period.ts. Keep the metadata
 // code/catalog contract and current-Stripe-state resolution identical in both siblings.
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -15,7 +15,10 @@ export type QuickstartXUsage = Omit<
 };
 
 /** Read current Stripe state, never a webhook's potentially stale snapshot. */
-async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
+async function resolveStripeCreditUsagePeriod(
+  stripe: Stripe,
+  customerId: string,
+) {
   const subscriptions = await stripe.subscriptions.list({
     customer: customerId,
     status: "all",
@@ -33,7 +36,9 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     expand: ["items.data.price.product"],
   });
   if (subscription.status !== "active" && subscription.status !== "trialing")
-    throw new Error("Billing subscription changed during entitlement sync");
+    throw new Error(
+      "Billing subscription changed during social credit usage period sync",
+    );
   const candidates: {
     item: Stripe.SubscriptionItem;
     product: Stripe.Product;
@@ -68,7 +73,7 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
     candidates.push(products[0]);
   if (candidates.length !== 1)
     throw new ProductLimitConfigurationError(
-      "Cannot verify a unique entitlement product",
+      "Cannot verify a unique Stripe product for the credit policy",
     );
   const { item, product } = candidates[0];
   const start = item.current_period_start;
@@ -94,44 +99,50 @@ async function resolveTeamEntitlement(stripe: Stripe, customerId: string) {
   };
 }
 
-export async function syncTeamEntitlement(
+export async function syncTeamSocialCreditUsagePeriod(
   supabase: SupabaseClient<Database>,
   stripe: Stripe,
   teamId: string,
   customerId: string,
 ) {
   const observedAt = new Date().toISOString();
-  let entitlement: Awaited<ReturnType<typeof resolveTeamEntitlement>>;
+  let usagePeriod: Awaited<ReturnType<typeof resolveStripeCreditUsagePeriod>>;
   try {
-    entitlement = await resolveTeamEntitlement(stripe, customerId);
+    usagePeriod = await resolveStripeCreditUsagePeriod(stripe, customerId);
   } catch (error) {
     if (error instanceof ProductLimitConfigurationError) {
-      const { error: syncError } = await supabase.rpc("sync_team_credits", {
-        p_team_id: teamId,
-        p_status: "unavailable",
-        p_observed_at: observedAt,
-      });
+      const { error: syncError } = await supabase.rpc(
+        "sync_team_social_credit_usage_period",
+        {
+          p_team_id: teamId,
+          p_status: "unavailable",
+          p_observed_at: observedAt,
+        },
+      );
       if (syncError) throw syncError;
     }
     throw error;
   }
-  const { data, error } = await supabase.rpc("sync_team_credits", {
-    p_team_id: teamId,
-    p_status: entitlement?.status ?? "inactive",
-    p_observed_at: observedAt,
-    ...(entitlement && {
-      p_start_at: entitlement.start,
-      p_end_at: entitlement.end,
-      p_credit_code: entitlement.metadata.limit_code,
-      p_credit_version: entitlement.metadata.limit_version_key ?? "v1",
-      p_require_uncapped: entitlement.requireUncapped,
-      p_stripe_product_id: entitlement.productId,
-    }),
-  });
+  const { data, error } = await supabase.rpc(
+    "sync_team_social_credit_usage_period",
+    {
+      p_team_id: teamId,
+      p_status: usagePeriod?.status ?? "inactive",
+      p_observed_at: observedAt,
+      ...(usagePeriod && {
+        p_start_at: usagePeriod.start,
+        p_end_at: usagePeriod.end,
+        p_credit_code: usagePeriod.metadata.limit_code,
+        p_credit_version: usagePeriod.metadata.limit_version_key ?? "v1",
+        p_require_uncapped: usagePeriod.requireUncapped,
+        p_stripe_product_id: usagePeriod.productId,
+      }),
+    },
+  );
   if (error) throw error;
   if (data === "unavailable")
     throw new ProductLimitConfigurationError(
       "Stripe product does not select an eligible credit catalog pair",
     );
-  return { entitlement, applied: data !== "stale" };
+  return { usagePeriod, applied: data !== "stale" };
 }

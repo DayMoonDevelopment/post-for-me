@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { QuickstartXUsage } from "./_quickstart-x-usage";
-import type { QuickstartXUsage as Usage } from "~/lib/.server/quickstart-x-entitlements";
+import type { QuickstartXUsage as Usage } from "~/lib/.server/team-social-credit-usage-period";
 
 const usage: Usage = {
   start_at: "2026-12-01T00:00:00Z",

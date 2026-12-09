@@ -6,7 +6,7 @@ import { KyselyService } from '../../../kysely/kysely.service';
 
 import { StripeSyncService } from './stripe-sync.service';
 import { SupabaseService } from '../../../supabase/supabase.service';
-import { syncTeamEntitlement } from './team-entitlement';
+import { syncTeamSocialCreditUsagePeriod } from './team-social-credit-usage-period';
 
 @Injectable()
 export class StripeWebhookService {
@@ -57,7 +57,7 @@ export class StripeWebhookService {
     try {
       const results = await Promise.allSettled([
         this.syncService.applyEvent(this.kysely.db, event),
-        this.syncCredits(event),
+        this.syncCreditUsagePeriod(event),
       ]);
       const failures = results.filter((result) => result.status === 'rejected');
       if (failures.length === 1) throw failures[0].reason;
@@ -74,7 +74,7 @@ export class StripeWebhookService {
     }
   }
 
-  private async syncCredits(event: Stripe.Event) {
+  private async syncCreditUsagePeriod(event: Stripe.Event) {
     if (
       event.type !== 'customer.subscription.created' &&
       event.type !== 'customer.subscription.updated' &&
@@ -91,7 +91,9 @@ export class StripeWebhookService {
       .maybeSingle();
     if (error) throw error;
     if (!team)
-      throw new Error('Cannot resolve team for entitlement synchronization');
-    await syncTeamEntitlement(db, this.stripe, team.id, customerId);
+      throw new Error(
+        'Cannot resolve team for social credit usage period sync',
+      );
+    await syncTeamSocialCreditUsagePeriod(db, this.stripe, team.id, customerId);
   }
 }

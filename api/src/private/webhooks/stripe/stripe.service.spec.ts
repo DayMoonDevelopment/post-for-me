@@ -6,9 +6,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KyselyService } from '../../../kysely/kysely.service';
 import { StripeWebhookService } from './stripe.service';
 import type { StripeSyncService } from './stripe-sync.service';
-import { syncTeamEntitlement } from './team-entitlement';
+import { syncTeamSocialCreditUsagePeriod } from './team-social-credit-usage-period';
 
-vi.mock('./team-entitlement', () => ({ syncTeamEntitlement: vi.fn() }));
+vi.mock('./team-social-credit-usage-period', () => ({
+  syncTeamSocialCreditUsagePeriod: vi.fn(),
+}));
 
 const STRIPE_SECRET_KEY = 'sk_test_123';
 const STRIPE_WEBHOOK_SECRET = 'whsec_test_secret';
@@ -151,14 +153,14 @@ describe('StripeWebhookService', () => {
         type: 'customer.subscription.updated',
         data: { object: { customer: 'cus_1' } },
       } as Stripe.Event;
-      vi.mocked(syncTeamEntitlement).mockRejectedValueOnce(
+      vi.mocked(syncTeamSocialCreditUsagePeriod).mockRejectedValueOnce(
         new Error('credits unavailable'),
       );
       await expect(service.handleEvent(event)).rejects.toThrow(
         'credits unavailable',
       );
       expect(applyEvent).toHaveBeenCalledWith(db, event);
-      expect(syncTeamEntitlement).toHaveBeenCalledWith(
+      expect(syncTeamSocialCreditUsagePeriod).toHaveBeenCalledWith(
         creditDb,
         expect.anything(),
         'team_1',

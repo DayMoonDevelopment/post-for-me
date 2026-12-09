@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import type { Database } from "../app/lib/.server/database.types";
-import { syncTeamEntitlement } from "../app/lib/.server/quickstart-x-entitlements";
+import { syncTeamSocialCreditUsagePeriod } from "../app/lib/.server/team-social-credit-usage-period";
 import { stripe } from "../app/lib/.server/stripe";
 
 // Run before deploying the DB-only workers or to repair a missed webhook.
@@ -14,20 +14,34 @@ let cursor = "";
 let synced = 0;
 let failed = 0;
 while (true) {
-  let query = db.from("teams").select("id,stripe_customer_id")
-    .not("stripe_customer_id", "is", null).gt("id", cursor).order("id").limit(100);
+  let query = db
+    .from("teams")
+    .select("id,stripe_customer_id")
+    .not("stripe_customer_id", "is", null)
+    .gt("id", cursor)
+    .order("id")
+    .limit(100);
   if (teamId) query = query.eq("id", teamId);
   const { data: teams, error } = await query;
   if (error) throw error;
-  if (teamId && !teams.length && !cursor) throw new Error(`No billable team: ${teamId}`);
+  if (teamId && !teams.length && !cursor)
+    throw new Error(`No billable team: ${teamId}`);
   for (const team of teams) {
     if (!team.stripe_customer_id) continue;
     try {
-      await syncTeamEntitlement(db, stripe, team.id, team.stripe_customer_id);
+      await syncTeamSocialCreditUsagePeriod(
+        db,
+        stripe,
+        team.id,
+        team.stripe_customer_id,
+      );
       synced++;
     } catch (error) {
       failed++;
-      console.error("Entitlement sync failed", { teamId: team.id, error });
+      console.error("Social credit usage period sync failed", {
+        teamId: team.id,
+        error,
+      });
     }
   }
   if (teams.length < 100) break;

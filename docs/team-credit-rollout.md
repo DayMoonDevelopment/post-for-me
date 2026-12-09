@@ -11,7 +11,10 @@
    each version. Missing or unrecognized pairs are not unlimited. Run
    `bun run ops/check-stripe-limit-codes.ts` from `dashboard/` to audit the
    configured products. Webhooks sync periods without resetting their counters;
-   posting workers can also initialize a missing period from Stripe.
+    posting workers can also initialize a missing period from Stripe. To repair
+    a missed webhook for one team, run
+    `bun run ops/reconcile-team-social-credit-usage-periods.ts <team_id>` from
+    `dashboard/`.
 3. Run Trigger's `backfill-team-credit-usage` with `{}` to preview. Use
    `{"team_id":"…"}` for one team and `{"dry_run":false}` to write. Keep the
    same options when resuming with the returned checkpoint. The task does not

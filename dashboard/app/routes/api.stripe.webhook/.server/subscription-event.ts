@@ -2,7 +2,7 @@ import { updateAPIKeyAccess } from "~/lib/.server/update-api-key-access.request"
 import { stripe } from "~/lib/.server/stripe";
 
 import { trackSubscriptionLifecycle } from "./subscription-lifecycle-tracking";
-import { syncTeamEntitlement } from "~/lib/.server/quickstart-x-entitlements";
+import { syncTeamSocialCreditUsagePeriod } from "~/lib/.server/team-social-credit-usage-period";
 import { syncTeamUsageLimitOnUpgrade } from "./sync-usage-limit";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -44,7 +44,7 @@ export async function handleSubscriptionEvent(
       { retryOnError: true },
     );
   };
-  const credits = async () => {
+  const syncCreditUsagePeriod = async () => {
     const { data: team, error } = await supabaseServiceRole
       .from("teams")
       .select("id")
@@ -52,10 +52,17 @@ export async function handleSubscriptionEvent(
       .maybeSingle();
     if (error) throw error;
     if (!team)
-      throw new Error("Cannot resolve team for entitlement synchronization");
-    await syncTeamEntitlement(supabaseServiceRole, stripe, team.id, customerId);
+      throw new Error(
+        "Cannot resolve team for social credit usage period sync",
+      );
+    await syncTeamSocialCreditUsagePeriod(
+      supabaseServiceRole,
+      stripe,
+      team.id,
+      customerId,
+    );
   };
-  const results = await Promise.allSettled([access(), credits()]);
+  const results = await Promise.allSettled([access(), syncCreditUsagePeriod()]);
   const failures = results.flatMap((result) =>
     result.status === "rejected" ? [result.reason] : [],
   );
@@ -82,6 +89,6 @@ export async function handleSubscriptionEvent(
   if (failures.length)
     throw new AggregateError(
       failures,
-      "Stripe access and entitlement sync failed",
+      "Stripe access and social credit usage period sync failed",
     );
 }

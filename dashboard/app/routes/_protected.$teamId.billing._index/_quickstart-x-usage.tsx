@@ -6,7 +6,7 @@ import {
   CardHeader,
   CardTitle,
 } from "~/ui/card";
-import type { QuickstartXUsage as Usage } from "~/lib/.server/quickstart-x-entitlements";
+import type { QuickstartXUsage as Usage } from "~/lib/.server/team-social-credit-usage-period";
 
 export function QuickstartXUsage({
   usage,

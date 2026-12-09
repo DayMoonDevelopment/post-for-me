@@ -18,7 +18,7 @@ import {
   findScheduleOfType,
 } from "~/lib/.server/subscription-schedules";
 import type Stripe from "stripe";
-import type { QuickstartXUsage } from "~/lib/.server/quickstart-x-entitlements";
+import type { QuickstartXUsage } from "~/lib/.server/team-social-credit-usage-period";
 
 export const loader = withSupabase(async (context) => {
   const { supabase, params, request } = context;

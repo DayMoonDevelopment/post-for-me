@@ -92,7 +92,7 @@ CREATE POLICY "Read credit policy" ON public.social_credit_policy FOR SELECT TO 
 CREATE POLICY "Read own credit usage periods" ON public.team_social_credit_usage_periods FOR SELECT TO authenticated
     USING (public.is_team_member(team_id));
 
-CREATE FUNCTION public.sync_team_credits(
+CREATE FUNCTION public.sync_team_social_credit_usage_period(
     p_team_id text, p_status text, p_observed_at timestamptz,
     p_credit_code text DEFAULT NULL, p_credit_version text DEFAULT NULL,
     p_start_at timestamptz DEFAULT NULL, p_end_at timestamptz DEFAULT NULL,
@@ -326,11 +326,11 @@ $$;
 
 REVOKE ALL ON FUNCTION public.get_current_x_credit_usage(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_current_x_credit_usage(text) TO authenticated;
-REVOKE ALL ON FUNCTION public.sync_team_credits(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
+REVOKE ALL ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
     public.reserve_team_credit(text,text,text,text,boolean,boolean,text,boolean), public.transition_team_credit(bigint,text,text,text),
     public.record_historical_team_credit(text,bigint,text,boolean,boolean), public.link_team_credit_post_result(text),
     public.get_social_credit_periods_over_threshold(integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sync_team_credits(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
+GRANT EXECUTE ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
     public.reserve_team_credit(text,text,text,text,boolean,boolean,text,boolean), public.transition_team_credit(bigint,text,text,text),
     public.record_historical_team_credit(text,bigint,text,boolean,boolean), public.link_team_credit_post_result(text),
     public.get_social_credit_periods_over_threshold(integer) TO service_role;
