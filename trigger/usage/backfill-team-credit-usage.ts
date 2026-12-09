@@ -123,8 +123,8 @@ export const backfillTeamCreditUsage = task({
         if (dryRun) {
           const plan = await resolveProductLimits(db, entitlement.metadata);
           if (
-            plan.stripe_product_id &&
-            plan.stripe_product_id !== entitlement.productId
+            plan.default_stripe_product_id &&
+            plan.default_stripe_product_id !== entitlement.productId
           )
             throw new Error("Stripe product does not match the credit policy");
           if (

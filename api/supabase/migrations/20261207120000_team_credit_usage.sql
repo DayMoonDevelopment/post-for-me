@@ -2,20 +2,20 @@
 CREATE TABLE public.social_credit_policy (
     code text NOT NULL CHECK (code ~ '^[a-z0-9][a-z0-9_-]*$'),
     version text NOT NULL CHECK (version <> '' AND version !~ '(^[[:space:]]|[[:space:]]$)'),
-    stripe_product_id text CHECK (stripe_product_id ~ '^prod_[a-zA-Z0-9]+$'),
+    default_stripe_product_id text CHECK (default_stripe_product_id ~ '^prod_[a-zA-Z0-9]+$'),
     credits integer CHECK (credits >= 0),
     x_credits integer CHECK (x_credits >= 0),
     x_link_credits integer CHECK (x_link_credits >= 0 AND x_link_credits <= x_credits),
     upgrade_to_code text,
     upgrade_to_version text,
     PRIMARY KEY (code, version),
-    UNIQUE (stripe_product_id, version),
+    UNIQUE (default_stripe_product_id, version),
     FOREIGN KEY (upgrade_to_code, upgrade_to_version) REFERENCES public.social_credit_policy(code, version) MATCH FULL,
     CHECK ((code, version) IS DISTINCT FROM (upgrade_to_code, upgrade_to_version))
 );
 
 -- The two versions share Stripe products and general allowances. Only v2 adds X caps.
-INSERT INTO public.social_credit_policy(code, version, stripe_product_id, credits, x_credits, x_link_credits)
+INSERT INTO public.social_credit_policy(code, version, default_stripe_product_id, credits, x_credits, x_link_credits)
 SELECT t.code, v.version, t.product, t.credits,
     CASE WHEN v.version = 'v2' THEN t.x_credits END,
     CASE WHEN v.version = 'v2' THEN t.x_link_credits END
@@ -109,7 +109,7 @@ BEGIN
             RETURN 'stale';
         END IF;
         SELECT * INTO v_plan FROM social_credit_policy WHERE code = p_credit_code AND version = p_credit_version
-            AND (stripe_product_id IS NULL OR stripe_product_id = p_stripe_product_id)
+            AND (default_stripe_product_id IS NULL OR default_stripe_product_id = p_stripe_product_id)
             AND (NOT p_require_uncapped OR (x_credits IS NULL AND x_link_credits IS NULL));
         IF NOT FOUND THEN p_status := 'unavailable'; END IF;
     END IF;

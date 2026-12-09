@@ -342,7 +342,7 @@ export type Database = {
         Row: {
           code: string
           credits: number | null
-          stripe_product_id: string | null
+          default_stripe_product_id: string | null
           upgrade_to_code: string | null
           upgrade_to_version: string | null
           version: string
@@ -352,7 +352,7 @@ export type Database = {
         Insert: {
           code: string
           credits?: number | null
-          stripe_product_id?: string | null
+          default_stripe_product_id?: string | null
           upgrade_to_code?: string | null
           upgrade_to_version?: string | null
           version: string
@@ -362,7 +362,7 @@ export type Database = {
         Update: {
           code?: string
           credits?: number | null
-          stripe_product_id?: string | null
+          default_stripe_product_id?: string | null
           upgrade_to_code?: string | null
           upgrade_to_version?: string | null
           version?: string

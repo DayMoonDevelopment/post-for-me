@@ -25,7 +25,7 @@ suite('Quickstart X transactional ledger', () => {
   ) {
     const { rows } = await db.query<{ status: string }>(
       `select sync_team_credits($1,$2,$3,$4,$5,$6,$7,false,
-        coalesce($8, (select stripe_product_id from social_credit_policy where code=$4 and version=$5))) as status`,
+        coalesce($8, (select default_stripe_product_id from social_credit_policy where code=$4 and version=$5))) as status`,
       [team, status, observed, code, version, start, end, productId],
     );
     return rows[0].status;

@@ -21,7 +21,7 @@ const products = [
 const db = createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
 const { data: credits, error } = await db
   .from("social_credit_policy")
-  .select("code,version,stripe_product_id,x_credits,x_link_credits")
+  .select("code,version,default_stripe_product_id,x_credits,x_link_credits")
   .in(
     "code",
     products.map(({ limitCode }) => limitCode),
@@ -56,7 +56,7 @@ const results = await Promise.all(
             "Stripe code/version pair missing from social_credit_policy",
           );
         else {
-          if (plan.stripe_product_id !== productId)
+          if (plan.default_stripe_product_id !== productId)
             problems.push(
               "Policy Stripe product mapping does not match the configured product",
             );

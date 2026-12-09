@@ -1551,8 +1551,8 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
       return (
         typeof product !== "string" &&
         !product.deleted &&
-        (!active.stripe_product_id ||
-          product.id === active.stripe_product_id) &&
+        (!active.default_stripe_product_id ||
+          product.id === active.default_stripe_product_id) &&
         keyOfProduct(product) === activeKey &&
         current_period_start * 1000 === Date.parse(window.start_at) &&
         current_period_end * 1000 === Date.parse(window.end_at)
@@ -1587,7 +1587,8 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
       const policy = policies.get(key);
       if (
         policy &&
-        (!policy.stripe_product_id || policy.stripe_product_id === id)
+        (!policy.default_stripe_product_id ||
+          policy.default_stripe_product_id === id)
       )
         candidates.push({ id, key });
     }
@@ -1603,13 +1604,13 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
   );
   if (!target) return;
   if (
-    !target.stripe_product_id ||
-    target.stripe_product_id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID
+    !target.default_stripe_product_id ||
+    target.default_stripe_product_id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID
   )
     throw new Error(
       `No eligible Stripe product mapped to ${target.code}/${target.version}`,
     );
-  const product = await stripe.products.retrieve(target.stripe_product_id);
+  const product = await stripe.products.retrieve(target.default_stripe_product_id);
   if (
     product.deleted ||
     !product.active ||

@@ -26,7 +26,7 @@
    a finite policy with a target allows overage and schedules an upgrade for
    renewal. If usage outgrows a scheduled tier, the scheduler follows the policy
    chain to the first tier that covers usage or the highest reachable tier.
-   Null limits are unlimited. Upgrade targets use `stripe_product_id` from the
+   Null limits are unlimited. Upgrade targets use `default_stripe_product_id` from the
    selected policy and require matching metadata and compatible recurring default
    prices. Coordinate metadata version changes across the upgrade path. If
    Enterprise 300K is configured, populate its product ID in both policy rows.

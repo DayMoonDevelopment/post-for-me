@@ -55,10 +55,10 @@ suite('Versioned credit catalog', () => {
   });
   it('shares products and general allowances but keeps v1 uncapped and upgrades within each version', async () => {
     const { rows } =
-      await db.query(`select a.code, a.stripe_product_id, a.upgrade_to_code,
+      await db.query(`select a.code, a.default_stripe_product_id, a.upgrade_to_code,
       a.upgrade_to_version as v1_upgrade, b.upgrade_to_version as v2_upgrade,
       a.x_credits is null and a.x_link_credits is null as v1_uncapped,
-      a.stripe_product_id is not distinct from b.stripe_product_id as same_product,
+      a.default_stripe_product_id is not distinct from b.default_stripe_product_id as same_product,
       a.credits is not distinct from b.credits as same_credits
       from social_credit_policy a join social_credit_policy b on a.code=b.code
       where a.version='v1' and b.version='v2'`);
@@ -74,7 +74,7 @@ suite('Versioned credit catalog', () => {
       expect.arrayContaining([
         expect.objectContaining({
           code: 'pro-1k',
-          stripe_product_id: 'prod_TbqyCjgORFIqrP',
+          default_stripe_product_id: 'prod_TbqyCjgORFIqrP',
           upgrade_to_code: 'pro-2-5k',
           v1_upgrade: 'v1',
           v2_upgrade: 'v2',
