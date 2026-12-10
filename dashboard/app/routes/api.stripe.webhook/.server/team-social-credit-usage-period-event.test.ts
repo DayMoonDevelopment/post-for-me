@@ -62,8 +62,41 @@ describe("team social credit usage period webhook", () => {
         { retryOnError: true },
       );
       expect(track).toHaveBeenCalledWith(input, db);
+      if (kind === "updated") {
+        expect(legacySync).toHaveBeenCalledTimes(1);
+        expect(legacySync).toHaveBeenCalledWith(input.data.object, db);
+      } else {
+        expect(legacySync).not.toHaveBeenCalled();
+      }
     },
   );
+
+  it("enables keys for a trialing-only customer", async () => {
+    list.mockImplementation(async ({ status }) => ({
+      data: status === "trialing" ? [{}] : [],
+    }));
+    await handleSubscriptionEvent(
+      event("customer.subscription.updated", "trialing"),
+      db,
+    );
+    expect(updateKeys).toHaveBeenCalledTimes(1);
+    expect(updateKeys).toHaveBeenCalledWith(
+      { stripeCustomerId: "cus_1", enabled: true },
+      db,
+      { retryOnError: true },
+    );
+  });
+
+  it("propagates a Stripe status lookup failure without toggling keys", async () => {
+    list.mockRejectedValueOnce(new Error("Stripe unavailable"));
+    await expect(
+      handleSubscriptionEvent(
+        event("customer.subscription.updated", "active"),
+        db,
+      ),
+    ).rejects.toThrow("Stripe unavailable");
+    expect(updateKeys).not.toHaveBeenCalled();
+  });
 
   it("disables keys when current customer billing is inactive", async () => {
     list.mockResolvedValue({ data: [] });
@@ -122,7 +155,33 @@ describe("team social credit usage period webhook", () => {
     expect(legacySync).toHaveBeenCalledWith(input.data.object, db);
   });
 
-  it("retries Unkey even after an social credit usage period write already succeeded", async () => {
+  it("keeps legacy usage sync best-effort without skipping key access", async () => {
+    const error = new Error("Legacy usage unavailable");
+    legacySync.mockRejectedValueOnce(error);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(
+        handleSubscriptionEvent(
+          event("customer.subscription.updated", "active"),
+          db,
+        ),
+      ).resolves.toBeUndefined();
+      expect(updateKeys).toHaveBeenCalledTimes(1);
+      expect(updateKeys).toHaveBeenCalledWith(
+        { stripeCustomerId: "cus_1", enabled: true },
+        db,
+        { retryOnError: true },
+      );
+      expect(log).toHaveBeenCalledWith(
+        "Failed to sync team usage limit on upgrade:",
+        error,
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("retries Unkey even after a social credit usage period write already succeeded", async () => {
     const input = event("customer.subscription.created", "active");
     updateKeys.mockRejectedValueOnce(new Error("Unkey unavailable"));
     await expect(handleSubscriptionEvent(input, db)).rejects.toThrow(

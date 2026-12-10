@@ -1,4 +1,4 @@
-export class XQuotaError extends Error {
+export class CreditAdmissionError extends Error {
   constructor(
     public details: { code: string; cap?: number; reset_at?: string },
   ) {

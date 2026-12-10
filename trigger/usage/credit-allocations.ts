@@ -2,7 +2,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../supabase.types";
 import type { PostResult } from "../posting/post.types";
 import { logger } from "@trigger.dev/sdk";
-import { XQuotaError } from "./x-quota-error";
+import { CreditAdmissionError } from "./credit-admission-error";
 
 type Admission = {
   status: string;
@@ -64,7 +64,7 @@ export async function reserveTeamCredit(
   } catch (error) {
     logger.warn("Credit reservation failed", { ...scope, error });
     if (enforce || enforceGeneral)
-      throw new XQuotaError({ code: "quota_unavailable" });
+      throw new CreditAdmissionError({ code: "quota_unavailable" });
     return null;
   }
   if (admission.status === "consumed" && admission.result)
@@ -75,7 +75,7 @@ export async function reserveTeamCredit(
       enforceGeneral ||
       admission.status === "publication_pending_reconciliation"
     ) {
-      throw new XQuotaError({
+      throw new CreditAdmissionError({
         code: admission.status,
         cap: admission.cap,
         reset_at: admission.reset_at,

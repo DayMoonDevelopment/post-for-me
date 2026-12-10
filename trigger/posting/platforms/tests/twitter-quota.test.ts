@@ -96,7 +96,7 @@ if (["quota", "lookup-failure"].includes(scenario)) {
   if (scenario === "lookup-failure") expect(result.details.x_quota.code).toBe("quota_unavailable");
 } else if (scenario === "replay") {
   expect(result.success).toBe(true); expect(result.provider_post_id).toBe("known-id");
-  expect(result.details.x_quota_replay).toBe(true); expect(events).toEqual(["reserve"]);
+  expect(result.details?.x_quota_replay).toBeUndefined(); expect(events).toEqual(["reserve"]);
   expect(sideEffects).toEqual([]);
 } else if (scenario === "upload-failure") {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve", "upload", "released"]);

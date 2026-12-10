@@ -31,7 +31,7 @@ import {
 } from "../usage/credit-allocations";
 import { syncTeamSocialCreditUsagePeriod } from "../usage/team-social-credit-usage-period";
 import type { CreditHold } from "../usage/credit-allocations";
-import { XQuotaError } from "../usage/x-quota-error";
+import { CreditAdmissionError } from "../usage/credit-admission-error";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -237,6 +237,7 @@ export const postToPlatform = task({
           : "post",
     };
     let hold: CreditHold | null = null;
+    let replayed = false;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -357,10 +358,8 @@ export const postToPlatform = task({
         platformConfig,
       };
       if (admission && "replay" in admission) {
-        postResult = {
-          ...admission.replay,
-          details: { ...admission.replay.details, x_quota_replay: true },
-        };
+        replayed = true;
+        postResult = admission.replay;
       } else {
         hold = admission;
         postResult = twitter
@@ -368,7 +367,7 @@ export const postToPlatform = task({
           : await postClient.post(publication);
       }
 
-      if (postResult.success && !postResult.details?.x_quota_replay) {
+      if (postResult.success && !replayed) {
         try {
           logger.info("Increasing stripe meter", {
             meter: STRIPE_METER_EVENT,
@@ -395,7 +394,7 @@ export const postToPlatform = task({
         error: extractPlatformError(error).message,
       });
 
-      if (error instanceof XQuotaError) {
+      if (error instanceof CreditAdmissionError) {
         postResult = {
           provider_connection_id: account.id,
           success: false,
@@ -421,7 +420,7 @@ export const postToPlatform = task({
 
     logger.info("Saving Post Result", { postResult });
     const disposition = postResult.success ? "consumed" : "released";
-    if (postResult.success && postResult.details?.x_quota_replay) {
+    if (postResult.success && replayed) {
       const { data: existing, error } = await supabaseClient
         .from("social_post_results")
         .select("id")
