@@ -44,7 +44,11 @@
 
 Allocations start `reserved` at publication time, move to `consumed` on a
 successful result, and move to `released` on any failed result, including X
-timeouts. Unexpected interruptions that produce no result can leave a hold.
-Backfill can
-reconcile saved successes. Verify that no publication occurred before manually
-releasing a hold. `post_result_id` is retained even if the result is deleted.
+timeouts. A later attempt of the same Trigger run (including an OOM retry)
+releases its old hold and checks quota again before reserving. A consumed
+allocation replays the success without publishing or metering again. A
+different run cannot replace an outstanding hold. If a provider accepted the
+first request before the worker recorded success, retrying can still duplicate
+the publication. Backfill can reconcile saved successes. Verify that no
+publication occurred before manually releasing a hold. `post_result_id` is
+retained even if the result is deleted.

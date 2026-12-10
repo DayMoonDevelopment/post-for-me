@@ -44,6 +44,7 @@ suite('Quickstart X transactional ledger', () => {
     enforce = true,
     contentType = 'image',
     enforceGeneral = false,
+    owner?: { runId: string; attempt: number },
   ) {
     const { rows } = await db.query<{
       r: {
@@ -53,7 +54,7 @@ suite('Quickstart X transactional ledger', () => {
         reset_at?: string;
         result?: unknown;
       };
-    }>("select reserve_team_credit($1,$2,$3,'post',$4,$5,$6,$7) as r", [
+    }>("select reserve_team_credit($1,$2,$3,'post',$4,$5,$6,$7,$8,$9) as r", [
       team,
       postId,
       a,
@@ -61,6 +62,8 @@ suite('Quickstart X transactional ledger', () => {
       enforce,
       contentType,
       enforceGeneral,
+      owner?.runId,
+      owner?.attempt,
     ]);
     return rows[0].r;
   }
@@ -187,6 +190,73 @@ suite('Quickstart X transactional ledger', () => {
       x_credits_used: '1',
       x_link_credits_used: '1',
     });
+  });
+
+  it.each([false, true])(
+    'replaces an earlier hold only on a later attempt of the same run (enforcement=%s)',
+    async (enforce) => {
+      const postId = await post();
+      const admit = (runId: string, attempt: number) =>
+        reserve(postId, true, account, enforce, 'image', enforce, {
+          runId,
+          attempt,
+        });
+      const first = await admit('run-a', 1);
+      expect(first.status).toBe('admitted');
+      expect((await admit('run-b', 2)).status).toBe(
+        'publication_pending_reconciliation',
+      );
+      expect((await admit('run-a', 1)).status).toBe(
+        'publication_pending_reconciliation',
+      );
+      // The existing hold uses the only link slot. Replacement must not count it twice.
+      const attempts = await Promise.all([
+        admit('run-a', 2),
+        admit('run-a', 2),
+      ]);
+      expect(attempts.map(({ status }) => status).sort()).toEqual([
+        'admitted',
+        'publication_pending_reconciliation',
+      ]);
+      const retry = attempts.find(({ status }) => status === 'admitted')!;
+      expect(retry.id).not.toBe(first.id);
+      expect((await admit('run-a', 1)).status).toBe(
+        'publication_pending_reconciliation',
+      );
+      await transition(first.id, 'consumed', 'stale-result');
+      expect((await usage()).credits_used).toBe('0');
+      await transition(retry.id, 'consumed', 'published');
+      expect(await admit('run-a', 3)).toMatchObject({
+        status: 'consumed',
+        result: { provider_post_id: 'published' },
+      });
+      expect((await usage()).credits_used).toBe('1');
+    },
+  );
+
+  it('releases the old hold when a retry is denied by the current policy', async () => {
+    const postId = await post();
+    const first = await reserve(postId, true, account, true, 'image', false, {
+      runId: 'run-a',
+      attempt: 1,
+    });
+    await db.query(
+      'update social_credit_policy set x_link_credits = 0 where version = $1',
+      [team],
+    );
+    expect(
+      (
+        await reserve(postId, true, account, true, 'image', false, {
+          runId: 'run-a',
+          attempt: 2,
+        })
+      ).status,
+    ).toBe('quota_link');
+    const { rows } = await db.query<{ status: string }>(
+      'select status from team_social_credit_allocations where id = $1',
+      [first.id],
+    );
+    expect(rows).toEqual([{ status: 'released' }]);
   });
 
   it('reconciles history with live holds, deduplicates successful results', async () => {

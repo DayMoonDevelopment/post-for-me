@@ -7,6 +7,7 @@ const events = [];
 const sideEffects = [];
 const linkedResults = [];
 const general = scenario === "general";
+const attempt = scenario === "oom-retry" ? 2 : 1;
 const platform = general ? "instagram" : "x";
 const isSystemProject = scenario !== "custom";
 const trimmedLink = scenario === "trimmed-link";
@@ -48,7 +49,8 @@ mock.module("@supabase/supabase-js", () => ({ createClient: () => ({
     if (name === "reserve_team_credit") {
       events.push("reserve");
       expect(args).toMatchObject({ p_team_id: "team", p_post_id: "post", p_account_id: "account",
-        p_slot: "post", p_content_type: "image", p_has_link: !general && !trimmedLink, p_enforce: !general && isSystemProject });
+        p_slot: "post", p_content_type: "image", p_has_link: !general && !trimmedLink, p_enforce: !general && isSystemProject,
+        p_trigger_run_id: "run-test", p_trigger_attempt: attempt });
       if (scenario === "quota") return { data: { status: "quota_link", cap: 20, reset_at: "reset" } };
       if (scenario === "lookup-failure") return { error: new Error("database unavailable") };
       if (scenario === "replay") return { data: { status: "consumed", result: {
@@ -83,7 +85,8 @@ const run = postToPlatform.run({ teamId: "team", projectId: "project", stripeCus
   platform, postId: "post", account: { id: "account", provider: platform, access_token: "token",
     access_token_expires_at: new Date(Date.now() + 30 * 86400_000), social_provider_metadata: { connection_type: "oauth2" } },
   appCredentials: { app_id: "app", app_secret: "secret" }, caption: trimmedLink ? expectedText + " https://example.com" : expectedText,
-  media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
+  media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } },
+  { ctx: { run: { id: "run-test" }, attempt: { number: attempt } } });
 if (scenario === "no-result") {
   await expect(run).rejects.toThrow("result write interrupted");
   expect(events).toEqual(["reserve", "upload", "tweet"]);
@@ -116,6 +119,7 @@ if (["quota", "lookup-failure"].includes(scenario)) {
 `;
 for (const scenario of [
   "success",
+  "oom-retry",
   "general",
   "trimmed-link",
   "custom",
