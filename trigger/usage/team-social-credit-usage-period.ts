@@ -118,6 +118,7 @@ export async function syncTeamSocialCreditUsagePeriod(
       p_team_id: teamId,
       p_status: usagePeriod?.status ?? "inactive",
       p_observed_at: observedAt,
+      p_stripe_subscription_id: usagePeriod?.subscriptionId,
       ...(usagePeriod && {
         p_start_at: usagePeriod.start,
         p_end_at: usagePeriod.end,

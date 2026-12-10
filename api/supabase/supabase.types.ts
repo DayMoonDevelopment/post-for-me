@@ -1042,6 +1042,7 @@ export type Database = {
           end_at: string
           id: number
           start_at: string
+          stripe_subscription_id: string
           team_id: string
           x_credits_used: number
           x_link_credits_used: number
@@ -1053,6 +1054,7 @@ export type Database = {
           end_at: string
           id?: never
           start_at: string
+          stripe_subscription_id: string
           team_id: string
           x_credits_used?: number
           x_link_credits_used?: number
@@ -1064,6 +1066,7 @@ export type Database = {
           end_at?: string
           id?: never
           start_at?: string
+          stripe_subscription_id?: string
           team_id?: string
           x_credits_used?: number
           x_link_credits_used?: number
@@ -1526,6 +1529,7 @@ export type Database = {
           p_start_at?: string
           p_status: string
           p_stripe_product_id?: string
+          p_stripe_subscription_id?: string
           p_team_id: string
         }
         Returns: string

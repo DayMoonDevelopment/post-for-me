@@ -1,17 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { sync, updateKeys, track, legacySync, list } = vi.hoisted(() => ({
-  sync: vi.fn(),
-  updateKeys: vi.fn(),
-  track: vi.fn(),
-  legacySync: vi.fn(),
-  list: vi.fn(),
-}));
+const { sync, updateKeys, track, legacySync, list, retrieve } = vi.hoisted(
+  () => ({
+    sync: vi.fn(),
+    updateKeys: vi.fn(),
+    track: vi.fn(),
+    legacySync: vi.fn(),
+    list: vi.fn(),
+    retrieve: vi.fn(),
+  }),
+);
 vi.mock("~/lib/.server/team-social-credit-usage-period", () => ({
   syncTeamSocialCreditUsagePeriod: sync,
 }));
 vi.mock("~/lib/.server/stripe", () => ({
-  stripe: { subscriptions: { list } },
+  stripe: { subscriptions: { list, retrieve } },
 }));
 vi.mock("~/lib/.server/update-api-key-access.request", () => ({
   updateAPIKeyAccess: updateKeys,
@@ -38,23 +41,24 @@ const event = (type: string, status: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   sync.mockResolvedValue({ applied: true, usagePeriod: { status: "active" } });
-  list.mockImplementation(async ({ status }) => ({
-    data: status === "active" ? [{}] : [],
-  }));
+  retrieve.mockResolvedValue({ status: "active" });
 });
 
 describe("team social credit usage period webhook", () => {
   it.each(["created", "updated", "deleted"])(
-    "refreshes current customer state on %s",
+    "refreshes the event subscription on %s",
     async (kind) => {
       const input = event(`customer.subscription.${kind}`, "canceled");
       await handleSubscriptionEvent(input, db);
+      expect(retrieve).toHaveBeenCalledWith("sub_1");
+      expect(list).not.toHaveBeenCalled();
       expect(eq).toHaveBeenCalledWith("stripe_customer_id", "cus_1");
       expect(sync).toHaveBeenCalledWith(
         db,
         expect.anything(),
         "team_1",
         "cus_1",
+        "sub_1",
       );
       expect(updateKeys).toHaveBeenCalledWith(
         { stripeCustomerId: "cus_1", enabled: true },
@@ -71,10 +75,8 @@ describe("team social credit usage period webhook", () => {
     },
   );
 
-  it("enables keys for a trialing-only customer", async () => {
-    list.mockImplementation(async ({ status }) => ({
-      data: status === "trialing" ? [{}] : [],
-    }));
+  it("enables keys for a trialing event subscription", async () => {
+    retrieve.mockResolvedValue({ status: "trialing" });
     await handleSubscriptionEvent(
       event("customer.subscription.updated", "trialing"),
       db,
@@ -88,7 +90,7 @@ describe("team social credit usage period webhook", () => {
   });
 
   it("propagates a Stripe status lookup failure without toggling keys", async () => {
-    list.mockRejectedValueOnce(new Error("Stripe unavailable"));
+    retrieve.mockRejectedValueOnce(new Error("Stripe unavailable"));
     await expect(
       handleSubscriptionEvent(
         event("customer.subscription.updated", "active"),
@@ -98,8 +100,11 @@ describe("team social credit usage period webhook", () => {
     expect(updateKeys).not.toHaveBeenCalled();
   });
 
-  it("disables keys when current customer billing is inactive", async () => {
-    list.mockResolvedValue({ data: [] });
+  it("disables keys when the event subscription is inactive, even with another active subscription", async () => {
+    retrieve.mockResolvedValue({ status: "canceled" });
+    list.mockResolvedValue({
+      data: [{ id: "sub_replacement", status: "active" }],
+    });
     sync.mockResolvedValueOnce({ applied: true, usagePeriod: null });
     await handleSubscriptionEvent(
       event("customer.subscription.updated", "active"),
@@ -110,6 +115,7 @@ describe("team social credit usage period webhook", () => {
       db,
       { retryOnError: true },
     );
+    expect(list).not.toHaveBeenCalled();
   });
 
   it("still reconciles key access when the social credit usage period write is stale", async () => {
@@ -141,7 +147,7 @@ describe("team social credit usage period webhook", () => {
   });
 
   it("still disables keys and runs legacy updates when credits fail", async () => {
-    list.mockResolvedValue({ data: [] });
+    retrieve.mockResolvedValue({ status: "canceled" });
     sync.mockRejectedValueOnce(new Error("Credit DB unavailable"));
     const input = event("customer.subscription.updated", "active");
     await expect(handleSubscriptionEvent(input, db)).rejects.toThrow(

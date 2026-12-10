@@ -24,22 +24,11 @@ export async function handleSubscriptionEvent(
       : subscription.customer.id;
   // Access depends only on current Stripe status, never the credit catalog.
   const access = async () => {
-    const [active, trialing] = await Promise.all([
-      stripe.subscriptions.list({
-        customer: customerId,
-        status: "active",
-        limit: 1,
-      }),
-      stripe.subscriptions.list({
-        customer: customerId,
-        status: "trialing",
-        limit: 1,
-      }),
-    ]);
+    const current = await stripe.subscriptions.retrieve(subscription.id);
     await updateAPIKeyAccess(
       {
         stripeCustomerId: customerId,
-        enabled: active.data.length > 0 || trialing.data.length > 0,
+        enabled: current.status === "active" || current.status === "trialing",
       },
       supabaseServiceRole,
       { retryOnError: true },
@@ -62,6 +51,7 @@ export async function handleSubscriptionEvent(
         stripe,
         team.id,
         customerId,
+        subscription.id,
       );
     } catch (error) {
       if (!(error instanceof ProductLimitConfigurationError)) throw error;

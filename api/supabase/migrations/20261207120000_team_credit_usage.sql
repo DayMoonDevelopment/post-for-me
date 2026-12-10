@@ -42,6 +42,7 @@ WHERE p.code = t.code;
 CREATE TABLE public.team_social_credit_usage_periods (
     id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     team_id text NOT NULL REFERENCES public.teams(id) ON DELETE CASCADE,
+    stripe_subscription_id text NOT NULL CHECK (stripe_subscription_id <> ''),
     credit_code text NOT NULL,
     credit_version text NOT NULL,
     start_at timestamptz NOT NULL,
@@ -99,12 +100,14 @@ CREATE FUNCTION public.sync_team_social_credit_usage_period(
     p_team_id text, p_status text, p_observed_at timestamptz,
     p_credit_code text DEFAULT NULL, p_credit_version text DEFAULT NULL,
     p_start_at timestamptz DEFAULT NULL, p_end_at timestamptz DEFAULT NULL,
-    p_require_uncapped boolean DEFAULT false, p_stripe_product_id text DEFAULT NULL
+    p_require_uncapped boolean DEFAULT false, p_stripe_product_id text DEFAULT NULL,
+    p_stripe_subscription_id text DEFAULT NULL
 ) RETURNS text LANGUAGE plpgsql SET search_path = public AS $$
 DECLARE v_plan social_credit_policy;
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('credits:' || p_team_id, 0));
     IF p_status IN ('active', 'trialing') THEN
+        IF nullif(p_stripe_subscription_id, '') IS NULL THEN RAISE EXCEPTION 'Missing Stripe subscription ID'; END IF;
         IF p_start_at IS NULL OR p_end_at IS NULL OR p_start_at > now() OR p_end_at <= now() OR p_end_at <= p_start_at THEN
             RAISE EXCEPTION 'Invalid active billing period';
         END IF;
@@ -121,13 +124,15 @@ BEGIN
         -- A billing-anchor change closes the previous window, without moving credits.
         UPDATE team_social_credit_usage_periods SET end_at = p_start_at
         WHERE team_id = p_team_id AND start_at < p_start_at AND end_at > p_start_at;
-        INSERT INTO team_social_credit_usage_periods(team_id, credit_code, credit_version, start_at, end_at)
-        VALUES (p_team_id, v_plan.code, v_plan.version, p_start_at, p_end_at)
+        INSERT INTO team_social_credit_usage_periods(team_id, stripe_subscription_id, credit_code, credit_version, start_at, end_at)
+        VALUES (p_team_id, p_stripe_subscription_id, v_plan.code, v_plan.version, p_start_at, p_end_at)
         ON CONFLICT (team_id, start_at) DO UPDATE SET credit_code = EXCLUDED.credit_code,
-            credit_version = EXCLUDED.credit_version, end_at = EXCLUDED.end_at;
+            credit_version = EXCLUDED.credit_version, end_at = EXCLUDED.end_at,
+            stripe_subscription_id = EXCLUDED.stripe_subscription_id;
     ELSIF p_status IN ('inactive', 'unavailable') THEN
         UPDATE team_social_credit_usage_periods SET end_at = greatest(p_observed_at, start_at + interval '1 microsecond')
-        WHERE team_id = p_team_id AND start_at <= p_observed_at AND end_at > p_observed_at;
+        WHERE team_id = p_team_id AND start_at <= p_observed_at AND end_at > p_observed_at
+            AND (p_stripe_subscription_id IS NULL OR stripe_subscription_id = p_stripe_subscription_id);
     ELSE
         RAISE EXCEPTION 'Invalid Stripe credit status';
     END IF;
@@ -335,11 +340,11 @@ $$;
 
 REVOKE ALL ON FUNCTION public.get_current_x_credit_usage(text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_current_x_credit_usage(text) TO authenticated;
-REVOKE ALL ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
+REVOKE ALL ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text,text),
     public.reserve_team_credit(text,text,text,text,boolean,boolean,text,boolean,text,integer), public.transition_team_credit(bigint,text,text,text),
     public.record_historical_team_credit(text,bigint,text,boolean,boolean), public.link_team_credit_post_result(text),
     public.get_social_credit_periods_over_threshold(integer) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text),
+GRANT EXECUTE ON FUNCTION public.sync_team_social_credit_usage_period(text,text,timestamptz,text,text,timestamptz,timestamptz,boolean,text,text),
     public.reserve_team_credit(text,text,text,text,boolean,boolean,text,boolean,text,integer), public.transition_team_credit(bigint,text,text,text),
     public.record_historical_team_credit(text,bigint,text,boolean,boolean), public.link_team_credit_post_result(text),
     public.get_social_credit_periods_over_threshold(integer) TO service_role;

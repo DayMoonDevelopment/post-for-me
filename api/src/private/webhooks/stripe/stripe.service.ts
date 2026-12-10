@@ -103,6 +103,7 @@ export class StripeWebhookService {
         this.stripe,
         team.id,
         customerId,
+        event.data.object.id,
       );
     } catch (error) {
       if (!(error instanceof ProductLimitConfigurationError)) throw error;

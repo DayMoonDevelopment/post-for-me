@@ -22,11 +22,22 @@ suite('Quickstart X transactional ledger', () => {
     version: string | null = team,
     status = 'active',
     productId?: string,
+    subscriptionId: string | null = 'sub_current',
   ) {
     const { rows } = await db.query<{ status: string }>(
       `select sync_team_social_credit_usage_period($1,$2,$3,$4,$5,$6,$7,false,
-        coalesce($8, (select default_stripe_product_id from social_credit_policy where code=$4 and version=$5))) as status`,
-      [team, status, observed, code, version, start, end, productId],
+        coalesce($8, (select default_stripe_product_id from social_credit_policy where code=$4 and version=$5)), $9) as status`,
+      [
+        team,
+        status,
+        observed,
+        code,
+        version,
+        start,
+        end,
+        productId,
+        subscriptionId,
+      ],
     );
     return rows[0].status;
   }
@@ -151,6 +162,31 @@ suite('Quickstart X transactional ledger', () => {
   });
   afterAll(async () => {
     await db.end();
+  });
+
+  it('does not close a replacement subscription period on an old subscription event', async () => {
+    const hold = await reserve(await post());
+    await transition(hold.id, 'consumed', 'published');
+    expect(
+      await sync(
+        undefined,
+        undefined,
+        undefined,
+        'active',
+        undefined,
+        'sub_replacement',
+      ),
+    ).toBe('active');
+    for (const status of ['inactive', 'unavailable']) {
+      await sync(null, undefined, null, status, undefined, 'sub_current');
+      expect((await reserve(await post())).status).toBe('admitted');
+    }
+    expect(await usage()).toMatchObject({
+      stripe_subscription_id: 'sub_replacement',
+      credits_used: '1',
+    });
+    await sync(null, undefined, null, 'inactive', undefined, 'sub_replacement');
+    expect((await reserve(await post())).status).toBe('quota_unavailable');
   });
 
   it('enforces immediately against shadow usage without a backfill gate', async () => {

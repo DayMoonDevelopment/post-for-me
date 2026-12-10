@@ -1,5 +1,5 @@
-// Vendored from trigger/usage/team-social-credit-usage-period.ts. Keep the metadata
-// code/catalog contract and current-Stripe-state resolution identical in both siblings.
+// Keep policy selection aligned with Trigger. Webhooks supply an exact subscription ID;
+// operator reconciliation can still resolve the current subscription by customer.
 import type Stripe from "stripe";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
@@ -18,27 +18,37 @@ export type QuickstartXUsage = Omit<
 async function resolveStripeCreditUsagePeriod(
   stripe: Stripe,
   customerId: string,
+  subscriptionId?: string,
 ) {
-  const subscriptions = await stripe.subscriptions.list({
-    customer: customerId,
-    status: "all",
-    limit: 100,
-  });
-  const active = subscriptions.data.filter(
-    (s) => s.status === "active" || s.status === "trialing",
-  );
-  if (subscriptions.has_more || active.length > 1)
-    throw new ProductLimitConfigurationError(
-      "Cannot verify a unique active billing subscription",
+  let id = subscriptionId;
+  if (!id) {
+    const subscriptions = await stripe.subscriptions.list({
+      customer: customerId,
+      status: "all",
+      limit: 100,
+    });
+    const active = subscriptions.data.filter(
+      (s) => s.status === "active" || s.status === "trialing",
     );
-  if (active.length === 0) return null;
-  const subscription = await stripe.subscriptions.retrieve(active[0].id, {
+    if (subscriptions.has_more || active.length > 1)
+      throw new ProductLimitConfigurationError(
+        "Cannot verify a unique active billing subscription",
+      );
+    if (active.length === 0) return null;
+    id = active[0].id;
+  }
+  const subscription = await stripe.subscriptions.retrieve(id, {
     expand: ["items.data.price.product"],
   });
-  if (subscription.status !== "active" && subscription.status !== "trialing")
+  const customer = subscription.customer;
+  if ((typeof customer === "string" ? customer : customer.id) !== customerId)
+    throw new Error("Stripe subscription belongs to a different customer");
+  if (subscription.status !== "active" && subscription.status !== "trialing") {
+    if (subscriptionId) return null;
     throw new Error(
       "Billing subscription changed during social credit usage period sync",
     );
+  }
   const candidates: {
     item: Stripe.SubscriptionItem;
     product: Stripe.Product;
@@ -104,11 +114,16 @@ export async function syncTeamSocialCreditUsagePeriod(
   stripe: Stripe,
   teamId: string,
   customerId: string,
+  subscriptionId?: string,
 ) {
   const observedAt = new Date().toISOString();
   let usagePeriod: Awaited<ReturnType<typeof resolveStripeCreditUsagePeriod>>;
   try {
-    usagePeriod = await resolveStripeCreditUsagePeriod(stripe, customerId);
+    usagePeriod = await resolveStripeCreditUsagePeriod(
+      stripe,
+      customerId,
+      subscriptionId,
+    );
   } catch (error) {
     if (error instanceof ProductLimitConfigurationError) {
       const { error: syncError } = await supabase.rpc(
@@ -117,6 +132,7 @@ export async function syncTeamSocialCreditUsagePeriod(
           p_team_id: teamId,
           p_status: "unavailable",
           p_observed_at: observedAt,
+          ...(subscriptionId && { p_stripe_subscription_id: subscriptionId }),
         },
       );
       if (syncError) throw syncError;
@@ -129,6 +145,9 @@ export async function syncTeamSocialCreditUsagePeriod(
       p_team_id: teamId,
       p_status: usagePeriod?.status ?? "inactive",
       p_observed_at: observedAt,
+      ...(usagePeriod
+        ? { p_stripe_subscription_id: usagePeriod.subscriptionId }
+        : subscriptionId && { p_stripe_subscription_id: subscriptionId }),
       ...(usagePeriod && {
         p_start_at: usagePeriod.start,
         p_end_at: usagePeriod.end,

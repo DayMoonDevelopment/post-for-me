@@ -157,7 +157,7 @@ describe('StripeWebhookService', () => {
       });
       const event = {
         type: 'customer.subscription.updated',
-        data: { object: { customer: 'cus_1' } },
+        data: { object: { id: 'sub_1', customer: 'cus_1' } },
       } as Stripe.Event;
       vi.mocked(syncTeamSocialCreditUsagePeriod).mockRejectedValueOnce(
         new Error('credits unavailable'),
@@ -171,6 +171,7 @@ describe('StripeWebhookService', () => {
         expect.anything(),
         'team_1',
         'cus_1',
+        'sub_1',
       );
       await expect(service.handleEvent(event)).resolves.toBeUndefined();
       vi.mocked(syncTeamSocialCreditUsagePeriod).mockRejectedValueOnce(
