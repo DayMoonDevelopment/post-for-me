@@ -70,17 +70,25 @@ mock.module("@supabase/supabase-js", () => ({ createClient: () => ({
     return {
       select: () => existing,
       insert: (result) => table === "social_post_results"
-        ? { select: () => ({ single: async () => ({ data: { ...result, id: "new-result" } }) }) }
+        ? { select: () => ({ single: async () => {
+            if (scenario === "no-result") throw new Error("result write interrupted");
+            return { data: { ...result, id: "new-result" } };
+          } }) }
         : Promise.resolve({ error: null }),
     };
   },
 }) }));
 const { postToPlatform } = await import("../../post-to-platform.ts");
-const result = await postToPlatform.run({ teamId: "team", projectId: "project", stripeCustomerId: "customer", isSystemProject,
+const run = postToPlatform.run({ teamId: "team", projectId: "project", stripeCustomerId: "customer", isSystemProject,
   platform, postId: "post", account: { id: "account", provider: platform, access_token: "token",
     access_token_expires_at: new Date(Date.now() + 30 * 86400_000), social_provider_metadata: { connection_type: "oauth2" } },
   appCredentials: { app_id: "app", app_secret: "secret" }, caption: trimmedLink ? expectedText + " https://example.com" : expectedText,
   media: [{ type: "image", url: "image" }], platformConfig: { quote_tweet_id: "quote-id" } });
+if (scenario === "no-result") {
+  await expect(run).rejects.toThrow("result write interrupted");
+  expect(events).toEqual(["reserve", "upload", "tweet"]);
+} else {
+const result = await run;
 expect(linkedResults).toEqual(scenario === "replay" ? ["old-result"] : []);
 if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve"]);
@@ -94,7 +102,7 @@ if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(false); expect(events).toEqual(["reserve", "upload", "released"]);
 } else if (["timeout", "server-error", "rejected"].includes(scenario)) {
   expect(result.success).toBe(false);
-  expect(events).toEqual(["reserve", "upload", "tweet", ...(scenario === "rejected" ? ["released"] : [])]);
+  expect(events).toEqual(["reserve", "upload", "tweet", "released"]);
 } else if (general) {
   expect(result.success).toBe(true);
   expect(events).toEqual(["reserve", "publish", "consumed"]);
@@ -103,6 +111,7 @@ if (["quota", "lookup-failure"].includes(scenario)) {
   expect(result.success).toBe(true);
   expect(events).toEqual(["reserve", "upload", "tweet", "consumed"]);
   expect(sideEffects).toEqual(["meter", "increment-team-usage", "process-webhooks"]);
+}
 }
 `;
 for (const scenario of [
@@ -117,6 +126,7 @@ for (const scenario of [
   "server-error",
   "rejected",
   "upload-failure",
+  "no-result",
   "finalize-failure",
 ]) {
   test(`X publication ledger boundary: ${scenario}`, async () => {

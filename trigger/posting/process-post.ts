@@ -208,7 +208,7 @@ export function orderProcessedMedia(
 export type ProcessPostPayload = {
   index: number;
   post: Post;
-  project: PostProjectContext;
+  project?: PostProjectContext;
 } & MediaProcessingRouting;
 
 export const processPost = task({
@@ -216,7 +216,7 @@ export const processPost = task({
   maxDuration: 3600,
   retry: { maxAttempts: 1 },
   run: async (payload: ProcessPostPayload) => {
-    const { post, project } = payload;
+    const { post } = payload;
     const mediaProcessingBackend = resolveMediaProcessingBackend(post.id, payload.mediaProcessingBackend);
     logger.info("Selected media processing backend", { postId: post.id, mediaProcessingBackend });
     logger.info("Starting post processing", { postId: post.id });
@@ -283,6 +283,22 @@ export const processPost = task({
         throw new Error("API Key is invalid");
       }
 
+      let project = payload.project;
+      if (!project) {
+        // Older API deployments and queued runs do not include billing context.
+        const { data, error } = await supabaseClient
+          .from("projects")
+          .select("team_id,is_system,teams!inner(stripe_customer_id)")
+          .eq("id", post.project_id)
+          .single();
+        if (error) logger.error("Could not load project billing context", { error });
+        if (data) project = {
+          projectId: post.project_id,
+          teamId: data.team_id,
+          isSystemProject: data.is_system,
+          stripeCustomerId: data.teams.stripe_customer_id,
+        };
+      }
       if (!project?.stripeCustomerId || project.projectId !== post.project_id) {
         logger.error("Post dispatch is missing valid project billing context");
         errorResults.push(

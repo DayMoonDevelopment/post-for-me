@@ -73,7 +73,9 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
   const updatedEq = mock(() => ({ select: updatedSelect }));
   const update = mock(() => ({ eq: updatedEq }));
   const insertResults = mock((_results: unknown[]) => ({ select: async () => ({ data: [], error: null }) }));
+  const projectLookup = mock(async () => ({ data: { team_id: project.teamId, is_system: project.isSystemProject, teams: { stripe_customer_id: project.stripeCustomerId } }, error: null }));
   const from = mock((table: string) => {
+    if (table === "projects") return { select: () => ({ eq: () => ({ single: projectLookup }) }) };
     if (table === "social_provider_app_credentials") return { select: credentialsSelect };
     if (table === "social_posts") return { update };
     if (table === "social_post_results") return { insert: insertResults };
@@ -110,10 +112,12 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
   }));
 
   let run: (payload: { index: number; post: Post }) => Promise<unknown>;
+  let runLegacy: typeof run;
   beforeAll(async () => {
     const { processPost } = await import("../process-post");
     const task = processPost as unknown as { run: (payload: import("../process-post").ProcessPostPayload) => Promise<unknown> };
     run = (payload) => task.run({ ...payload, project });
+    runLegacy = task.run;
   });
   beforeEach(() => {
     process.env.ZENITH_MEDIA_PERCENTAGE = "0";
@@ -122,7 +126,7 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
       credentialsEq, credentialsSelect, updatedSingle, updatedOrder,
       updatedSelect, updatedEq, update, from, getKey, batchTriggerAndWait,
       triggerAndWait, trigger, batchTrigger, addTags, logError, logWarn, waitFor,
-      enqueueCleanup,
+      enqueueCleanup, projectLookup,
     ]) fn.mockClear();
   });
   afterEach(() => {
@@ -131,6 +135,14 @@ if (!process.env.PFM_PROCESS_POST_STORAGE_TEST_CHILD) {
     } else {
       process.env.MEDIA_SERVER_REDIS_URL = originalMediaServerRedisUrl;
     }
+  });
+
+  test("publishes old payloads by loading project billing context", async () => {
+    await runLegacy({ index: 0, post });
+    expect(projectLookup).toHaveBeenCalledTimes(1);
+    expect(batchTriggerAndWait).toHaveBeenCalledWith("post-to-platform", expect.arrayContaining([
+      expect.objectContaining({ payload: expect.objectContaining(project) }),
+    ]));
   });
 
   for (const { percentage, mode } of ["0", "100"].flatMap((percentage) =>

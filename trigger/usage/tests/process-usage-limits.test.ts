@@ -64,17 +64,6 @@ beforeAll(async () => {
   mod = await import("../process-usage-limits");
 });
 
-const catalogPosts: Record<string, number> = {
-  tier_1k: 1000,
-  tier_2_5k: 2500,
-  tier_5k: 5000,
-  tier_10k: 10000,
-  tier_20k: 20000,
-  tier_40k: 40000,
-  tier_100k: 100000,
-  tier_200k: 200000,
-};
-
 beforeEach(() => {
   mod.stripe.products.retrieve = mock(async (id: string) => ({
     id,
@@ -159,21 +148,6 @@ let teamNotificationsQueryCount = 0;
 const fakeSupabaseFrom =
   (alertRows: ReturnType<typeof alertRow>[] = []) =>
   (table: string) => {
-    if (table === "social_credit_policy") {
-      let code = "";
-      const builder: any = {
-        select: () => builder,
-        eq: (column: string, value: string) => {
-          if (column === "code") code = value;
-          return builder;
-        },
-        single: async () => ({
-          data: { code, version: "v1", credits: catalogPosts[code] },
-          error: null,
-        }),
-      };
-      return builder;
-    }
     if (table === "team_notifications") {
       teamNotificationsQueryCount += 1;
       let queriedType: string | undefined;
@@ -277,26 +251,22 @@ describe("hasScheduledCancellation", () => {
 });
 
 describe("getSubscriptionPlanInfo", () => {
-  test("orders upgrade targets by catalog allowances, not configured product slots", async () => {
-    catalogPosts.tier_1k = 3000;
-    try {
-      const tiers = await mod.getPricingTiers();
-      expect(tiers[0].productId).toBe("tier_2_5k");
-      expect(tiers[1].productId).toBe("tier_1k");
-    } finally {
-      catalogPosts.tier_1k = 1000;
-    }
-  });
-  test("uses catalog allowances instead of a hardcoded product amount", async () => {
-    catalogPosts.tier_1k = 1234;
-    try {
-      expect(
-        (await mod.getSubscriptionPlanInfo(makeSubscription())).postLimit,
-      ).toBe(1234);
-      expect((await mod.getPricingTiers())[0].posts).toBe(1234);
-    } finally {
-      catalogPosts.tier_1k = 1000;
-    }
+  test("legacy pricing needs neither catalog nor Stripe product metadata", async () => {
+    const lookup = mock(() => {
+      throw new Error("Unexpected catalog query");
+    });
+    mod.supabaseClient.from = lookup as any;
+    expect(
+      mod
+        .getPricingTiers()
+        .slice(0, 2)
+        .map(({ posts }) => posts),
+    ).toEqual([1000, 2500]);
+    expect(
+      (await mod.getSubscriptionPlanInfo(makeSubscription())).postLimit,
+    ).toBe(1000);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(mod.stripe.products.retrieve).not.toHaveBeenCalled();
   });
   test("identifies a new-pricing tier by product id", async () => {
     const planInfo = await mod.getSubscriptionPlanInfo(makeSubscription());
@@ -708,6 +678,86 @@ describe("processWarningWindow (usage_alert path)", () => {
   beforeEach(() => {
     taskTriggerCalls.length = 0;
     teamNotificationsQueryCount = 0;
+  });
+
+  test("policy warnings use ledger thresholds and share legacy delivery deduplication", async () => {
+    const window = makeUsageWindow({ count: 1900, limit: 2000 });
+    const product = {
+      id: "terminal",
+      name: "Terminal",
+      metadata: { limit_code: "terminal", limit_version_key: "v2" },
+    };
+    const subscription = makeSubscription({
+      status: "active",
+      items: {
+        data: [
+          {
+            price: { product },
+            current_period_start: Date.parse(window.start_at) / 1000,
+            current_period_end: Date.parse(window.end_at) / 1000,
+          },
+        ],
+      },
+    } as unknown as Partial<Stripe.Subscription>);
+    mod.stripe.subscriptions.list = mock(async () => ({
+      data: [subscription],
+    })) as any;
+    mod.stripe.subscriptions.retrieve = mock(async () => subscription) as any;
+    const setRows = (rows: ReturnType<typeof alertRow>[] = []) => {
+      mod.supabaseClient.from = ((table: string) => {
+        if (table === "team_social_credit_usage_periods") {
+          const query = {
+            select: () => query,
+            eq: () => query,
+            maybeSingle: async () => ({
+              data: {
+                credit_code: "terminal",
+                credit_version: "v2",
+                credits_used: 1900,
+              },
+            }),
+          };
+          return query;
+        }
+        if (table === "social_credit_policy")
+          return {
+            select: async () => ({
+              data: [
+                {
+                  code: "terminal",
+                  version: "v2",
+                  credits: 2000,
+                  upgrade_to_code: null,
+                  default_stripe_product_id: "terminal",
+                },
+              ],
+            }),
+          };
+        return fakeSupabaseFrom(rows)(table);
+      }) as any;
+    };
+    setRows();
+    await mod.processWarningWindow(window, mod.resolvePolicyWarningPlan);
+    expect(taskTriggerCalls).toHaveLength(1);
+    expect(taskTriggerCalls[0].payload.meta_data).toMatchObject({
+      tracking: {
+        threshold: 95,
+        current_limit: 2000,
+        usage_count: 1900,
+        suggested_plan_post_limit: null,
+      },
+    });
+
+    setRows([
+      alertRow({
+        type: "usage_alert",
+        threshold: 95,
+        currentLimit: 2000,
+        statuses: ["sent"],
+      }),
+    ]);
+    await mod.processWarningWindow(window, mod.resolvePolicyWarningPlan);
+    expect(taskTriggerCalls).toHaveLength(1);
   });
 
   test("crossing 80% sends a usage_alert with full audit context", async () => {

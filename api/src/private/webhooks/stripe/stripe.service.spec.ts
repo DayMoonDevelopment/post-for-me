@@ -6,9 +6,15 @@ import { describe, expect, it, vi } from 'vitest';
 import type { KyselyService } from '../../../kysely/kysely.service';
 import { StripeWebhookService } from './stripe.service';
 import type { StripeSyncService } from './stripe-sync.service';
-import { syncTeamSocialCreditUsagePeriod } from './team-social-credit-usage-period';
+import {
+  ProductLimitConfigurationError,
+  syncTeamSocialCreditUsagePeriod,
+} from './team-social-credit-usage-period';
 
-vi.mock('./team-social-credit-usage-period', () => ({
+vi.mock('./team-social-credit-usage-period', async (importOriginal) => ({
+  ...(await importOriginal<{
+    ProductLimitConfigurationError: typeof ProductLimitConfigurationError;
+  }>()),
   syncTeamSocialCreditUsagePeriod: vi.fn(),
 }));
 
@@ -167,6 +173,11 @@ describe('StripeWebhookService', () => {
         'cus_1',
       );
       await expect(service.handleEvent(event)).resolves.toBeUndefined();
+      vi.mocked(syncTeamSocialCreditUsagePeriod).mockRejectedValueOnce(
+        new ProductLimitConfigurationError('Missing test policy'),
+      );
+      await expect(service.handleEvent(event)).resolves.toBeUndefined();
+      expect(applyEvent).toHaveBeenCalledTimes(3);
     });
     it('delegates to the sync service with the kysely db and the event', async () => {
       const db = { marker: 'the-db' };

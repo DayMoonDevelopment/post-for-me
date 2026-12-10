@@ -32,7 +32,7 @@ function product(id: string, socialPostLimit?: string) {
   return {
     id,
     deleted: false,
-    metadata: socialPostLimit ? { limit_code: `test-${socialPostLimit}` } : {},
+    metadata: socialPostLimit ? { social_post_limit: socialPostLimit } : {},
   };
 }
 
@@ -79,26 +79,11 @@ function supabaseServiceRole({
   const eq = vi.fn(() => ({ order: orderFirst }));
   const select = vi.fn(() => ({ eq }));
 
-  const from = vi.fn((table: string) =>
-    table === "social_credit_policy"
-      ? {
-          select: () => ({
-            eq: (_column: string, code: string) => ({
-              eq: () => ({
-                single: async () => ({
-                  data: {
-                    code,
-                    version: "v1",
-                    credits: Number(code.slice(5)),
-                  },
-                  error: null,
-                }),
-              }),
-            }),
-          }),
-        }
-      : { select, update },
-  );
+  const from = vi.fn((table: string) => {
+    if (table !== "social_post_team_usage")
+      throw new Error(`Unexpected table: ${table}`);
+    return { select, update };
+  });
 
   return {
     client: { from } as never,
@@ -132,7 +117,7 @@ describe("syncTeamUsageLimitOnUpgrade", () => {
     expect(releaseSchedulesForCustomerMock).not.toHaveBeenCalled();
   });
 
-  it("does nothing when the product has no limit_code", async () => {
+  it("does nothing when the product has no social_post_limit", async () => {
     resolveTeamMock.mockResolvedValue({ id: "team_1" });
     retrieveProductMock.mockResolvedValue(product("prod_1"));
     const { client, update } = supabaseServiceRole({ window: null });

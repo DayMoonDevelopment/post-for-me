@@ -2,7 +2,6 @@ import { createClient } from "@supabase/supabase-js";
 import { logger, task } from "@trigger.dev/sdk";
 import Stripe from "stripe";
 import { Database } from "../supabase.types";
-import { resolveProductLimits } from "./product-limits";
 
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY;
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -76,13 +75,14 @@ const getSubscriptionLimitDetails = async (
   for (const item of subscription.items.data) {
     const product = await getSubscriptionItemProduct(item);
     if (product.id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
-    const plan = await resolveProductLimits(supabase, product.metadata);
-    if (plan.credits !== null) {
-      return { limit: plan.credits, item };
+    const value = product.metadata.social_post_limit;
+    const limit = Number(value);
+    if (value && Number.isFinite(limit) && limit > 0) {
+      return { limit, item };
     }
   }
 
-  throw new Error("No subscription item has a general post allowance");
+  throw new Error("No subscription item has valid social_post_limit metadata");
 };
 
 const fetchTeamsWithStripeCustomers = async (): Promise<TeamRow[]> => {

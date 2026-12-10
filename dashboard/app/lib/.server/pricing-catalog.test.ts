@@ -46,6 +46,7 @@ import { getNextTier } from "./pricing-tiers";
 import type Stripe from "stripe";
 
 beforeEach(() => {
+  vi.stubEnv("SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED", "true");
   vi.clearAllMocks();
   rows.clear();
   rows.set("code-prod_small", 1234);
@@ -55,6 +56,19 @@ beforeEach(() => {
 afterAll(() => vi.unstubAllEnvs());
 
 describe("database-backed pricing allowances", () => {
+  it("keeps shadow billing independent of Stripe metadata and the ledger", async () => {
+    vi.stubEnv("SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED", "false");
+    rows.clear();
+    expect((await getPricingTiers()).map((tier) => tier.posts)).toEqual([
+      1000, 2500,
+    ]);
+    const sub = {
+      items: { data: [{ price: { product: "prod_small" } }] },
+    } as Stripe.Subscription;
+    expect((await getSubscriptionPlanInfo(sub)).postLimit).toBe(1000);
+    expect(retrieve).not.toHaveBeenCalled();
+    expect(single).not.toHaveBeenCalled();
+  });
   it("orders upgrades by catalog post allowance, not product environment slot", async () => {
     rows.set("code-prod_small", 9000);
     const tiers = await getPricingTiers();

@@ -1,5 +1,4 @@
 import { stripe } from "~/lib/.server/stripe";
-import { resolveProductLimits } from "~/lib/.server/product-limits";
 import {
   releaseSchedulesForCustomer,
   SCHEDULE_TYPE,
@@ -14,8 +13,7 @@ import type { Database } from "~/lib/.server/database.types";
 type UsageWindow =
   Database["public"]["Tables"]["social_post_team_usage"]["Row"];
 
-// Resolve the billing product's limit_code using the same catalog contract as
-// Trigger's increment and backfill tasks. Numeric window limits are snapshots.
+// Keep the deployed usage table on the legacy numeric Stripe allowance.
 const getSubscriptionItemProduct = async (
   item: Stripe.SubscriptionItem,
 ): Promise<Stripe.Product> => {
@@ -33,22 +31,21 @@ const getSubscriptionItemProduct = async (
 
 const getSubscriptionLimitDetails = async (
   subscription: Stripe.Subscription,
-  supabase: SupabaseClient<Database>,
 ): Promise<{
   limit: number;
-
   item: Stripe.SubscriptionItem;
 }> => {
   for (const item of subscription.items.data) {
     const product = await getSubscriptionItemProduct(item);
     if (product.id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID) continue;
-    const plan = await resolveProductLimits(supabase, product.metadata);
-    if (plan.credits !== null) {
-      return { limit: plan.credits, item };
+    const value = product.metadata.social_post_limit;
+    const limit = Number(value);
+    if (value && Number.isFinite(limit) && limit > 0) {
+      return { limit, item };
     }
   }
 
-  throw new Error("No subscription item has a general post allowance");
+  throw new Error("No subscription item has valid social_post_limit metadata");
 };
 
 const getLatestUsageWindow = async (
@@ -95,13 +92,10 @@ export async function syncTeamUsageLimitOnUpgrade(
   let newLimit: number;
 
   try {
-    ({ limit: newLimit } = await getSubscriptionLimitDetails(
-      subscription,
-      supabaseServiceRole,
-    ));
+    ({ limit: newLimit } = await getSubscriptionLimitDetails(subscription));
   } catch (error) {
     console.error(
-      "Could not resolve product limit_code for subscription, skipping usage limit sync:",
+      "Could not resolve product social_post_limit for subscription, skipping usage limit sync:",
       error,
     );
     return;

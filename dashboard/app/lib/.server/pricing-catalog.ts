@@ -25,6 +25,9 @@ export async function getPricingTier(
 async function resolvePricingProduct(
   config: (typeof PRICING_PRODUCTS)[number],
 ): Promise<PricingTier> {
+  if (process.env.SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED !== "true")
+    return config;
+
   const db = createClient<Database>(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
   const product = await stripe.products.retrieve(config.productId);
   if ("deleted" in product && product.deleted)

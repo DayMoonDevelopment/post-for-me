@@ -2,7 +2,6 @@ import { createClient } from "@supabase/supabase-js";
 import { logger, task } from "@trigger.dev/sdk";
 import Stripe from "stripe";
 import { Database } from "../supabase.types";
-import { resolveProductLimits } from "./product-limits";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 
@@ -33,10 +32,11 @@ const getSubscriptionItemProduct = async (
 
 const getSocialPostLimit = async (item: Stripe.SubscriptionItem) => {
   const product = await getSubscriptionItemProduct(item);
-  const plan = await resolveProductLimits(supabaseClient, product.metadata);
-  if (plan.credits === null)
-    throw new Error("Plan has no general post allowance");
-  return { limit: plan.credits };
+  const value = product.metadata.social_post_limit;
+  const limit = Number(value);
+  if (!value || !Number.isFinite(limit) || limit <= 0)
+    throw new Error("Missing or invalid social_post_limit product metadata");
+  return { limit };
 };
 
 export const incrementTeamUsage = task({

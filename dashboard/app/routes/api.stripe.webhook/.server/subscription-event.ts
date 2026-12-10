@@ -3,6 +3,7 @@ import { stripe } from "~/lib/.server/stripe";
 
 import { trackSubscriptionLifecycle } from "./subscription-lifecycle-tracking";
 import { syncTeamSocialCreditUsagePeriod } from "~/lib/.server/team-social-credit-usage-period";
+import { ProductLimitConfigurationError } from "~/lib/.server/product-limits";
 import { syncTeamUsageLimitOnUpgrade } from "./sync-usage-limit";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -55,12 +56,20 @@ export async function handleSubscriptionEvent(
       throw new Error(
         "Cannot resolve team for social credit usage period sync",
       );
-    await syncTeamSocialCreditUsagePeriod(
-      supabaseServiceRole,
-      stripe,
-      team.id,
-      customerId,
-    );
+    try {
+      await syncTeamSocialCreditUsagePeriod(
+        supabaseServiceRole,
+        stripe,
+        team.id,
+        customerId,
+      );
+    } catch (error) {
+      if (!(error instanceof ProductLimitConfigurationError)) throw error;
+      console.warn("Social credit policy unavailable", {
+        teamId: team.id,
+        error,
+      });
+    }
   };
   const results = await Promise.allSettled([access(), syncCreditUsagePeriod()]);
   const failures = results.flatMap((result) =>

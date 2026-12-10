@@ -148,7 +148,6 @@ export class TwitterPostClient extends PostClient {
     platformConfig: TwitterConfiguration;
     preparedContent?: ReturnType<typeof classifyXContent>;
   }) {
-    let submitted = false;
     try {
       const { text, trimmed } =
         preparedContent ?? this.prepareContent(caption, account);
@@ -222,7 +221,6 @@ export class TwitterPostClient extends PostClient {
         postRequest: postPayload,
       });
 
-      submitted = true;
       const tweet = await twitterClient.v2.tweet(postPayload);
 
       this.responses.push({
@@ -243,14 +241,6 @@ export class TwitterPostClient extends PostClient {
       };
       return result;
     } catch (error) {
-      const uncertain =
-        submitted &&
-        !(
-          typeof error.code === "number" &&
-          error.code >= 400 &&
-          error.code < 500 &&
-          error.code !== 408
-        );
       console.error(
         `Error posting to Twitter for account ${account.id} :`,
         error.message,
@@ -268,15 +258,6 @@ export class TwitterPostClient extends PostClient {
         error_message: `Failed to post to Twitter: ${error.message}`,
         details: {
           error,
-          ...(preparedContent
-            ? {
-                x_quota: {
-                  code: uncertain
-                    ? "publication_pending_reconciliation"
-                    : "quota_or_publication_failure",
-                },
-              }
-            : {}),
           requests: this.requests,
           responses: this.responses,
         },

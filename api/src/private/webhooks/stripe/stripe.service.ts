@@ -6,7 +6,10 @@ import { KyselyService } from '../../../kysely/kysely.service';
 
 import { StripeSyncService } from './stripe-sync.service';
 import { SupabaseService } from '../../../supabase/supabase.service';
-import { syncTeamSocialCreditUsagePeriod } from './team-social-credit-usage-period';
+import {
+  ProductLimitConfigurationError,
+  syncTeamSocialCreditUsagePeriod,
+} from './team-social-credit-usage-period';
 
 @Injectable()
 export class StripeWebhookService {
@@ -94,6 +97,18 @@ export class StripeWebhookService {
       throw new Error(
         'Cannot resolve team for social credit usage period sync',
       );
-    await syncTeamSocialCreditUsagePeriod(db, this.stripe, team.id, customerId);
+    try {
+      await syncTeamSocialCreditUsagePeriod(
+        db,
+        this.stripe,
+        team.id,
+        customerId,
+      );
+    } catch (error) {
+      if (!(error instanceof ProductLimitConfigurationError)) throw error;
+      this.logger.warn(
+        `Social credit policy unavailable for ${team.id}: ${error.message}`,
+      );
+    }
   }
 }

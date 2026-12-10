@@ -237,7 +237,6 @@ export const postToPlatform = task({
           : "post",
     };
     let hold: CreditHold | null = null;
-    let disposition: "consumed" | "released" | undefined;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -367,15 +366,6 @@ export const postToPlatform = task({
         postResult = twitter
           ? await twitter.post({ ...publication, preparedContent })
           : await postClient.post(publication);
-        const quota = postResult.details?.x_quota as
-          | { code?: string }
-          | undefined;
-        // An uncertain provider submission keeps its reservation for reconciliation.
-        disposition = postResult.success
-          ? "consumed"
-          : quota?.code === "publication_pending_reconciliation"
-            ? undefined
-            : "released";
       }
 
       if (postResult.success && !postResult.details?.x_quota_replay) {
@@ -430,6 +420,7 @@ export const postToPlatform = task({
     );
 
     logger.info("Saving Post Result", { postResult });
+    const disposition = postResult.success ? "consumed" : "released";
     if (postResult.success && postResult.details?.x_quota_replay) {
       const { data: existing, error } = await supabaseClient
         .from("social_post_results")
@@ -454,16 +445,14 @@ export const postToPlatform = task({
 
     if (insertResultError) {
       logger.error("Failed to insert post result", { insertResultError });
-      if (disposition)
-        await transitionCreditBestEffort(hold, disposition, postResult);
+      await transitionCreditBestEffort(hold, disposition, postResult);
     } else {
-      if (disposition)
-        await transitionCreditBestEffort(
-          hold,
-          disposition,
-          postResult,
-          insertedPostResult.id,
-        );
+      await transitionCreditBestEffort(
+        hold,
+        disposition,
+        postResult,
+        insertedPostResult.id,
+      );
       if (insertedPostResult.success) {
         if (!hold && insertedPostResult.provider_post_id)
           await linkCreditPostResultBestEffort(

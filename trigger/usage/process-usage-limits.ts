@@ -4,7 +4,6 @@ import { createClient } from "@supabase/supabase-js";
 import { Database, Json } from "../supabase.types";
 import { captureServerEvent, deterministicUuid } from "../lib/posthog";
 import { randomUUID } from "crypto";
-import { resolveProductLimits } from "./product-limits";
 import { policyKey, selectPolicyUpgrade } from "./social-credit-upgrade";
 
 export const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
@@ -191,46 +190,54 @@ const retryTeamNotification = async (
 
 // Keep in sync with dashboard/app/lib/.server/stripe.constants.ts — same env
 // vars, same product/name/price shape, same filter for self-serve tiers only.
-// Post allowances come from product limit_code -> public.social_credit_policy. Enterprise products
+// Legacy automation uses the configured tier allowances. Enterprise products
 // are deliberately excluded: managed by hand, never auto-upgraded or targets.
 const PRICING_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_1K_PRODUCT_ID,
+    posts: 1000,
     name: "Pro",
     price: 10,
   },
   {
     productId: STRIPE_PRICING_TIER_2_5K_PRODUCT_ID,
+    posts: 2500,
     name: "Pro",
     price: 25,
   },
   {
     productId: STRIPE_PRICING_TIER_5K_PRODUCT_ID,
+    posts: 5000,
     name: "Pro",
     price: 50,
   },
   {
     productId: STRIPE_PRICING_TIER_10K_PRODUCT_ID,
+    posts: 10000,
     name: "Pro",
     price: 75,
   },
   {
     productId: STRIPE_PRICING_TIER_20K_PRODUCT_ID,
+    posts: 20000,
     name: "Pro",
     price: 150,
   },
   {
     productId: STRIPE_PRICING_TIER_40K_PRODUCT_ID,
+    posts: 40000,
     name: "Pro",
     price: 300,
   },
   {
     productId: STRIPE_PRICING_TIER_100K_PRODUCT_ID,
+    posts: 100000,
     name: "Pro",
     price: 500,
   },
   {
     productId: STRIPE_PRICING_TIER_200K_PRODUCT_ID,
+    posts: 200000,
     name: "Pro",
     price: 1000,
   },
@@ -244,22 +251,9 @@ type UpgradeTier = {
   posts: number | null;
 };
 
-export async function getPricingTiers(): Promise<PricingTier[]> {
-  return (await Promise.all(PRICING_PRODUCTS.map(resolvePricingProduct))).sort(
-    (a, b) => a.posts - b.posts,
-  );
-}
-
-async function resolvePricingProduct(
-  config: (typeof PRICING_PRODUCTS)[number],
-): Promise<PricingTier> {
-  const product = await stripe.products.retrieve(config.productId);
-  if ("deleted" in product && product.deleted)
-    throw new Error("Deleted pricing product");
-  const limit = await resolveProductLimits(supabaseClient, product.metadata);
-  if (limit.credits === null)
-    throw new Error("Pricing product has no post allowance");
-  return { ...config, posts: limit.credits };
+// The legacy scheduler uses the original tier ordering throughout shadow mode.
+export function getPricingTiers(): PricingTier[] {
+  return [...PRICING_PRODUCTS].sort((a, b) => a.posts - b.posts);
 }
 
 // Array of all new pricing tier product IDs for easy checking
@@ -285,7 +279,7 @@ export const getSubscriptionPlanInfo = async (
         : item.price.product.id;
     if (NEW_PRICING_TIER_PRODUCT_IDS.includes(productId)) {
       const config = PRICING_PRODUCTS.find((t) => t.productId === productId);
-      const tier = config ? await resolvePricingProduct(config) : null;
+      const tier = config ?? null;
       if (tier) {
         return {
           isLegacy: false,
@@ -463,7 +457,7 @@ export const getEligibleSubscriptionPlan = async ({
   }
 
   const currentPeriodEnd = currentPlanItem.current_period_end;
-  const nextTier = getNextTier(planInfo.productId, await getPricingTiers());
+  const nextTier = getNextTier(planInfo.productId, getPricingTiers());
 
   return {
     subscription,
@@ -782,7 +776,7 @@ const getScheduledTierForSubscription = async ({
       continue;
     }
 
-    const tier = (await getPricingTiers()).find(
+    const tier = getPricingTiers().find(
       (candidate) => candidate.productId === productId,
     );
 
@@ -1075,7 +1069,7 @@ const trackUpgradeScheduled = async ({
       previousScheduledLimit !== undefined
         ? previousScheduledLimit
         : isEscalation
-          ? ((await getPricingTiers()).find(
+          ? (getPricingTiers().find(
               (tier) => tier.productId === previousScheduledProductId,
             )?.posts ?? null)
           : null;
@@ -1251,7 +1245,7 @@ export const processExceededUsageWindow = async (
     }
 
     if (usage > scheduledTier.posts) {
-      const PRICING_TIERS = await getPricingTiers();
+      const PRICING_TIERS = getPricingTiers();
       const scheduledTierIndex = PRICING_TIERS.findIndex(
         (tier) => tier.productId === scheduledTier.productId,
       );
@@ -1374,14 +1368,28 @@ export const processExceededUsageWindow = async (
  * retried on its existing record instead of minting a duplicate. Extracted
  * from the cron `run` body so it's unit-testable in isolation.
  */
+type WarningPlan = {
+  planInfo: { postLimit: number | null; planName: string | null };
+  nextTier: UpgradeTier | null;
+};
+
 export const processWarningWindow = async (
   usageWindow: TeamUsageWindow,
+  resolvePlan: (
+    window: TeamUsageWindow,
+  ) => Promise<WarningPlan | null | undefined> = ({
+    team_id,
+    stripe_customer_id,
+  }) =>
+    getEligibleSubscriptionPlan({
+      teamId: team_id,
+      stripeCustomerId: stripe_customer_id,
+    }),
 ): Promise<void> => {
   const {
     team_id: teamId,
     count: usage,
     limit: currentLimit,
-    stripe_customer_id: stripeCustomerId,
     team_name: teamName,
     start_at: periodStart,
     end_at: periodEnd,
@@ -1462,10 +1470,7 @@ export const processWarningWindow = async (
       return;
     }
 
-    const eligiblePlan = await getEligibleSubscriptionPlan({
-      teamId,
-      stripeCustomerId,
-    });
+    const eligiblePlan = await resolvePlan(usageWindow);
 
     if (!eligiblePlan) {
       return;
@@ -1501,7 +1506,7 @@ export const processWarningWindow = async (
   }
 };
 
-const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
+const getPolicyBillingContext = async (window: TeamUsageWindow) => {
   const customer = window.stripe_customer_id;
   if (!customer || isUpgradeExempt(window.team_id)) return;
   const { data: period, error: periodError } = await supabaseClient
@@ -1520,12 +1525,7 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
   const policies = new Map(data.map((p) => [policyKey(p.code, p.version), p]));
   const activeKey = policyKey(period.credit_code, period.credit_version);
   const active = policies.get(activeKey);
-  if (
-    !active ||
-    active.credits === null ||
-    !active.upgrade_to_code ||
-    period.credits_used <= active.credits
-  )
+  if (!active || active.credits === null || active.credits !== window.limit)
     return;
   const keyOfProduct = (product: Stripe.Product) =>
     policyKey(
@@ -1561,6 +1561,83 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
   );
   if (matched.length !== 1) return;
   const [item] = matched;
+  return {
+    customer,
+    period,
+    policies,
+    active,
+    subscription,
+    item,
+    keyOfProduct,
+  };
+};
+
+export const resolvePolicyWarningPlan = async (
+  window: TeamUsageWindow,
+): Promise<WarningPlan | undefined> => {
+  const context = await getPolicyBillingContext(window);
+  if (!context) return;
+  const { active, policies, item } = context;
+  const product = item.price.product;
+  const target = selectPolicyUpgrade(active, policies, window.limit + 1);
+  let nextTier: UpgradeTier | null = null;
+  if (target?.default_stripe_product_id) {
+    try {
+      const targetProduct = await stripe.products.retrieve(
+        target.default_stripe_product_id,
+      );
+      if (
+        !targetProduct.deleted &&
+        targetProduct.active &&
+        context.keyOfProduct(targetProduct) ===
+          policyKey(target.code, target.version)
+      ) {
+        const price = await stripe.prices.retrieve(
+          getDefaultPriceId(targetProduct),
+        );
+        nextTier = {
+          productId: targetProduct.id,
+          name: targetProduct.name,
+          price: price.unit_amount === null ? null : price.unit_amount / 100,
+          posts: target.credits,
+        };
+      }
+    } catch (error) {
+      // An unavailable suggested tier must not suppress the usage warning.
+      logger.warn("Could not resolve suggested social credit tier", {
+        teamId: window.team_id,
+        error,
+      });
+    }
+  }
+  return {
+    planInfo: {
+      postLimit: window.limit,
+      planName:
+        typeof product === "string" || product.deleted ? null : product.name,
+    },
+    nextTier,
+  };
+};
+
+const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
+  const context = await getPolicyBillingContext(window);
+  if (!context) return;
+  const {
+    customer,
+    period,
+    policies,
+    active,
+    subscription,
+    item,
+    keyOfProduct,
+  } = context;
+  if (
+    active.credits === null ||
+    !active.upgrade_to_code ||
+    period.credits_used <= active.credits
+  )
+    return;
   const schedule = await getActiveScheduleForSubscription(
     customer,
     subscription.id,
@@ -1605,12 +1682,15 @@ const processPolicyUpgrade = async (window: TeamUsageWindow): Promise<void> => {
   if (!target) return;
   if (
     !target.default_stripe_product_id ||
-    target.default_stripe_product_id === process.env.STRIPE_CREDS_ADDON_PRODUCT_ID
+    target.default_stripe_product_id ===
+      process.env.STRIPE_CREDS_ADDON_PRODUCT_ID
   )
     throw new Error(
       `No eligible Stripe product mapped to ${target.code}/${target.version}`,
     );
-  const product = await stripe.products.retrieve(target.default_stripe_product_id);
+  const product = await stripe.products.retrieve(
+    target.default_stripe_product_id,
+  );
   if (
     product.deleted ||
     !product.active ||
@@ -1687,11 +1767,11 @@ export const processUsageLimits = schedules.task({
       if (process.env.SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED === "true") {
         const { data, error } = await supabaseClient.rpc(
           "get_social_credit_periods_over_threshold",
-          { p_threshold: 100 },
+          { p_threshold: Math.min(...USAGE_WARNING_THRESHOLDS) },
         );
         if (error) throw error;
-        for (const window of data) {
-          if (window.count <= window.limit) continue;
+        const { overLimitWindows, warningWindows } = bucketUsageWindows(data);
+        for (const window of overLimitWindows) {
           try {
             await processPolicyUpgrade(window);
           } catch (error) {
@@ -1700,6 +1780,9 @@ export const processUsageLimits = schedules.task({
               error,
             });
           }
+        }
+        for (const window of warningWindows) {
+          await processWarningWindow(window, resolvePolicyWarningPlan);
         }
         return;
       }
