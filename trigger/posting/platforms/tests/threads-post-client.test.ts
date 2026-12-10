@@ -299,4 +299,57 @@ describe("ThreadsPostClient#processMedia status polling (regression)", () => {
     expect(result.success).toBe(true);
     expect(statusCalls).toBe(2);
   });
+
+  test("single video post keeps polling past ten IN_PROGRESS checks", async () => {
+    postSpy.mockImplementation(async (url: string) => {
+      if (typeof url === "string" && url.includes("threads_publish")) {
+        return { data: { id: "platform-post-id" } };
+      }
+      return { data: { id: "slow-container" } };
+    });
+
+    let statusCalls = 0;
+    getSpy.mockImplementation(async (url: string) => {
+      if (url === "https://graph.threads.net/v1.0/slow-container") {
+        statusCalls += 1;
+        return { data: { status: statusCalls <= 12 ? "IN_PROGRESS" : "FINISHED" } };
+      }
+      return { data: { permalink: "https://threads.net/p/slow" } };
+    });
+
+    const client = new ThreadsPostClient({} as any);
+    const result = await client.post({
+      postId: "post-1",
+      account: makeAccount(),
+      caption: "hello",
+      media: [videoMedia()],
+      platformConfig: {},
+    });
+
+    expect(result.success).toBe(true);
+    expect(statusCalls).toBe(13);
+  });
+
+  test("single video post times out after 30 IN_PROGRESS checks", async () => {
+    postSpy.mockImplementation(async () => ({ data: { id: "stuck-container" } }));
+
+    let statusCalls = 0;
+    getSpy.mockImplementation(async (url: string) => {
+      if (url === "https://graph.threads.net/v1.0/stuck-container") statusCalls += 1;
+      return { data: { status: "IN_PROGRESS" } };
+    });
+
+    const client = new ThreadsPostClient({} as any);
+    const result = await client.post({
+      postId: "post-1",
+      account: makeAccount(),
+      caption: "hello",
+      media: [videoMedia()],
+      platformConfig: {},
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error_message).toContain("Container processing timed out");
+    expect(statusCalls).toBe(30);
+  });
 });

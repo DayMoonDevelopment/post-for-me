@@ -337,7 +337,9 @@ export class ThreadsPostClient extends PostClient {
     // Check container status until ready
     let status: string = "IN_PROGRESS";
     let attempts = 0;
-    const maxStatusChecks = 10; // 5 minutes with 10-second intervals
+    // About 5 minutes at 10-second intervals: Threads often needs more than
+    // 2 minutes to process a longer video.
+    const maxStatusChecks = 30;
 
     while (attempts < maxStatusChecks) {
       try {
