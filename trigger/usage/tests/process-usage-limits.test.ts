@@ -733,10 +733,13 @@ describe("processWarningWindow (usage_alert path)", () => {
         return fakeSupabaseFrom(rows)(table);
       }) as any;
     };
-    const rpc = spyOn(mod.supabaseClient, "rpc").mockResolvedValue({
+    // Other suites can leave a partial Supabase client without an rpc method.
+    const originalRpc = mod.supabaseClient.rpc;
+    const rpc = mock(async () => ({
       data: [window],
       error: null,
-    } as never);
+    }));
+    mod.supabaseClient.rpc = rpc as unknown as typeof originalRpc;
     try {
       setRows();
       await runSocialCreditUsageLimits();
@@ -767,7 +770,7 @@ describe("processWarningWindow (usage_alert path)", () => {
       await runSocialCreditUsageLimits();
       expect(taskTriggerCalls).toHaveLength(1);
     } finally {
-      rpc.mockRestore();
+      mod.supabaseClient.rpc = originalRpc;
     }
   });
 
