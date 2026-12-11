@@ -338,6 +338,47 @@ export type Database = {
           },
         ]
       }
+      social_credit_policy: {
+        Row: {
+          code: string
+          credits: number | null
+          default_stripe_product_id: string | null
+          upgrade_to_code: string | null
+          upgrade_to_version: string | null
+          version: string
+          x_credits: number | null
+          x_link_credits: number | null
+        }
+        Insert: {
+          code: string
+          credits?: number | null
+          default_stripe_product_id?: string | null
+          upgrade_to_code?: string | null
+          upgrade_to_version?: string | null
+          version: string
+          x_credits?: number | null
+          x_link_credits?: number | null
+        }
+        Update: {
+          code?: string
+          credits?: number | null
+          default_stripe_product_id?: string | null
+          upgrade_to_code?: string | null
+          upgrade_to_version?: string | null
+          version?: string
+          x_credits?: number | null
+          x_link_credits?: number | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "social_credit_policy_upgrade_to_code_upgrade_to_version_fkey"
+            columns: ["upgrade_to_code", "upgrade_to_version"]
+            isOneToOne: false
+            referencedRelation: "social_credit_policy"
+            referencedColumns: ["code", "version"]
+          },
+        ]
+      }
       social_post_configurations: {
         Row: {
           caption: string | null
@@ -922,6 +963,131 @@ export type Database = {
           },
         ]
       }
+      team_social_credit_allocations: {
+        Row: {
+          content_type: string
+          created_at: string
+          id: number
+          namespace: string
+          operation_key: string
+          platform: Database["public"]["Enums"]["social_provider"]
+          post_id: string
+          post_result_id: string | null
+          project_id: string
+          project_type: string
+          provider_post_id: string | null
+          social_credit_usage_period_id: number
+          status: string
+          tags: string[]
+          team_id: string
+          trigger_attempt: number | null
+          trigger_run_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          content_type: string
+          created_at?: string
+          id?: never
+          namespace?: string
+          operation_key: string
+          platform: Database["public"]["Enums"]["social_provider"]
+          post_id: string
+          post_result_id?: string | null
+          project_id: string
+          project_type: string
+          provider_post_id?: string | null
+          social_credit_usage_period_id: number
+          status: string
+          tags?: string[]
+          team_id: string
+          trigger_attempt?: number | null
+          trigger_run_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          content_type?: string
+          created_at?: string
+          id?: never
+          namespace?: string
+          operation_key?: string
+          platform?: Database["public"]["Enums"]["social_provider"]
+          post_id?: string
+          post_result_id?: string | null
+          project_id?: string
+          project_type?: string
+          provider_post_id?: string | null
+          social_credit_usage_period_id?: number
+          status?: string
+          tags?: string[]
+          team_id?: string
+          trigger_attempt?: number | null
+          trigger_run_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_social_credit_allocation_social_credit_usage_period_i_fkey"
+            columns: ["social_credit_usage_period_id", "team_id"]
+            isOneToOne: false
+            referencedRelation: "team_social_credit_usage_periods"
+            referencedColumns: ["id", "team_id"]
+          },
+        ]
+      }
+      team_social_credit_usage_periods: {
+        Row: {
+          credit_code: string
+          credit_version: string
+          credits_used: number
+          end_at: string
+          id: number
+          start_at: string
+          stripe_subscription_id: string
+          team_id: string
+          x_credits_used: number
+          x_link_credits_used: number
+        }
+        Insert: {
+          credit_code: string
+          credit_version: string
+          credits_used?: number
+          end_at: string
+          id?: never
+          start_at: string
+          stripe_subscription_id: string
+          team_id: string
+          x_credits_used?: number
+          x_link_credits_used?: number
+        }
+        Update: {
+          credit_code?: string
+          credit_version?: string
+          credits_used?: number
+          end_at?: string
+          id?: never
+          start_at?: string
+          stripe_subscription_id?: string
+          team_id?: string
+          x_credits_used?: number
+          x_link_credits_used?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "team_social_credit_usage_period_credit_code_credit_version_fkey"
+            columns: ["credit_code", "credit_version"]
+            isOneToOne: false
+            referencedRelation: "social_credit_policy"
+            referencedColumns: ["code", "version"]
+          },
+          {
+            foreignKeyName: "team_social_credit_usage_periods_team_id_fkey"
+            columns: ["team_id"]
+            isOneToOne: false
+            referencedRelation: "teams"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       team_social_post_meters: {
         Row: {
           count: number
@@ -1257,6 +1423,31 @@ export type Database = {
           updated_at: string
         }[]
       }
+      get_current_x_credit_usage: {
+        Args: { p_team_id: string }
+        Returns: {
+          end_at: string
+          link_limit: number
+          links_held: number
+          links_used: number
+          start_at: string
+          total_held: number
+          total_limit: number
+          total_used: number
+        }[]
+      }
+      get_social_credit_periods_over_threshold: {
+        Args: { p_threshold: number }
+        Returns: {
+          count: number
+          end_at: string
+          limit: number
+          start_at: string
+          stripe_customer_id: string
+          team_id: string
+          team_name: string
+        }[]
+      }
       get_team_usage_windows_over_threshold: {
         Args: { threshold_percent: number }
         Returns: {
@@ -1295,9 +1486,62 @@ export type Database = {
         Returns: boolean
       }
       is_team_member: { Args: { team_id: string }; Returns: boolean }
+      link_team_credit_post_result: {
+        Args: { p_result_id: string }
+        Returns: undefined
+      }
       nanoid: {
         Args: { alphabet?: string; prefix: string; size?: number }
         Returns: string
+      }
+      record_historical_team_credit: {
+        Args: {
+          p_dry_run?: boolean
+          p_has_link: boolean
+          p_result_id: string
+          p_team_id: string
+          p_usage_id: number
+        }
+        Returns: string
+      }
+      reserve_team_credit: {
+        Args: {
+          p_account_id: string
+          p_content_type?: string
+          p_enforce?: boolean
+          p_enforce_general?: boolean
+          p_has_link: boolean
+          p_post_id: string
+          p_slot: string
+          p_team_id: string
+          p_trigger_attempt?: number
+          p_trigger_run_id?: string
+        }
+        Returns: Json
+      }
+      sync_team_social_credit_usage_period: {
+        Args: {
+          p_credit_code?: string
+          p_credit_version?: string
+          p_end_at?: string
+          p_observed_at: string
+          p_require_uncapped?: boolean
+          p_start_at?: string
+          p_status: string
+          p_stripe_product_id?: string
+          p_stripe_subscription_id?: string
+          p_team_id: string
+        }
+        Returns: string
+      }
+      transition_team_credit: {
+        Args: {
+          p_id: number
+          p_post_result_id?: string
+          p_provider_post_id?: string
+          p_status: string
+        }
+        Returns: undefined
       }
       user_has_post_access: { Args: { post_id: string }; Returns: boolean }
       user_has_post_result_access: {

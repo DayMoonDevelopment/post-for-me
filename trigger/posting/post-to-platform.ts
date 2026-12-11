@@ -24,6 +24,14 @@ import Stripe from "stripe";
 import { Database } from "../supabase.types";
 import { extractPlatformError } from "./platform-error";
 import { resolveMediaProcessingBackend } from "../media/media-processing-backend";
+import {
+  linkCreditPostResultBestEffort,
+  reserveTeamCredit,
+  transitionCreditBestEffort,
+} from "../usage/credit-allocations";
+import { syncTeamSocialCreditUsagePeriod } from "../usage/team-social-credit-usage-period";
+import type { CreditHold } from "../usage/credit-allocations";
+import { CreditAdmissionError } from "../usage/credit-admission-error";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY!);
 const STRIPE_METER_EVENT = process.env.STRIPE_METER_EVENT || "successful_post";
@@ -200,7 +208,7 @@ export const postToPlatform = task({
     },
   },
   machine: "small-2x",
-  run: async (payload: IndividualPostData): Promise<PostResult> => {
+  run: async (payload: IndividualPostData, { ctx }): Promise<PostResult> => {
     const {
       platform,
       media: inputMedia,
@@ -215,6 +223,22 @@ export const postToPlatform = task({
       projectId,
     } = payload;
     const media = inputMedia.map((medium) => ({ ...medium, postId }));
+    const scope = {
+      teamId,
+      postId,
+      accountId: account.id,
+      quickstartX: platform === "x" && isSystemProject,
+      triggerAttempt: { runId: ctx.run.id, number: ctx.attempt.number },
+      slot:
+        platformConfig &&
+        "placement" in platformConfig &&
+        platformConfig.placement === "stories" &&
+        media[0]
+          ? `story:${media[0].id}`
+          : "post",
+    };
+    let hold: CreditHold | null = null;
+    let replayed = false;
     let postResult: PostResult | null = null;
     try {
       await addTagsBestEffort(`${account.id}`);
@@ -240,12 +264,15 @@ export const postToPlatform = task({
       const unsupportedMedia = media.filter(
         (m) => !postClient.supportedMediaTypes.includes(m.type),
       );
-      const supportedMedia = media.filter((m) =>
-        postClient.supportedMediaTypes.includes(m.type),
-      ).map((medium) => ({
-        ...medium,
-        mediaProcessingBackend: resolveMediaProcessingBackend(postId, medium.mediaProcessingBackend),
-      }));
+      const supportedMedia = media
+        .filter((m) => postClient.supportedMediaTypes.includes(m.type))
+        .map((medium) => ({
+          ...medium,
+          mediaProcessingBackend: resolveMediaProcessingBackend(
+            postId,
+            medium.mediaProcessingBackend,
+          ),
+        }));
 
       if (unsupportedMedia.length > 0) {
         const unsupportedTypes = [
@@ -301,15 +328,47 @@ export const postToPlatform = task({
         }
       }
 
-      postResult = await postClient.post({
+      const twitter =
+        postClient instanceof TwitterPostClient ? postClient : null;
+      const preparedContent = twitter?.prepareContent(caption, account);
+      const admission = await reserveTeamCredit(
+        supabaseClient,
+        scope,
+        preparedContent?.hasLink,
+        supportedMedia.some((m) => m.type === "video")
+          ? "video"
+          : supportedMedia.some((m) => m.type === "image")
+            ? "image"
+            : "text",
+        stripeCustomerId
+          ? async () => {
+              await syncTeamSocialCreditUsagePeriod(
+                supabaseClient,
+                stripe,
+                teamId,
+                stripeCustomerId,
+              );
+            }
+          : undefined,
+      );
+      const publication = {
         postId,
         account,
         caption,
         media: supportedMedia,
         platformConfig,
-      });
+      };
+      if (admission && "replay" in admission) {
+        replayed = true;
+        postResult = admission.replay;
+      } else {
+        hold = admission;
+        postResult = twitter
+          ? await twitter.post({ ...publication, preparedContent })
+          : await postClient.post(publication);
+      }
 
-      if (postResult.success) {
+      if (postResult.success && !replayed) {
         try {
           logger.info("Increasing stripe meter", {
             meter: STRIPE_METER_EVENT,
@@ -336,7 +395,15 @@ export const postToPlatform = task({
         error: extractPlatformError(error).message,
       });
 
-      if (!postResult) {
+      if (error instanceof CreditAdmissionError) {
+        postResult = {
+          provider_connection_id: account.id,
+          success: false,
+          error_message: error.message,
+          post_id: postId,
+          details: { x_quota: error.details },
+        };
+      } else if (!postResult) {
         postResult = {
           provider_connection_id: account.id,
           success: false,
@@ -348,9 +415,27 @@ export const postToPlatform = task({
       }
     }
 
-    await addTagsBestEffort(`result_${postResult.success ? "success" : "error"}`);
+    await addTagsBestEffort(
+      `result_${postResult.success ? "success" : "error"}`,
+    );
 
     logger.info("Saving Post Result", { postResult });
+    const disposition = postResult.success ? "consumed" : "released";
+    if (postResult.success && replayed) {
+      const { data: existing, error } = await supabaseClient
+        .from("social_post_results")
+        .select("id")
+        .eq("post_id", postId)
+        .eq("provider_connection_id", account.id)
+        .eq("provider_post_id", postResult.provider_post_id!)
+        .eq("success", true)
+        .limit(1);
+      if (error) throw error;
+      if (existing?.length) {
+        await linkCreditPostResultBestEffort(supabaseClient, existing[0].id);
+        return postResult;
+      }
+    }
     const { data: insertedPostResult, error: insertResultError } =
       await supabaseClient
         .from("social_post_results")
@@ -360,9 +445,21 @@ export const postToPlatform = task({
 
     if (insertResultError) {
       logger.error("Failed to insert post result", { insertResultError });
+      await transitionCreditBestEffort(hold, disposition, postResult);
     } else {
+      await transitionCreditBestEffort(
+        hold,
+        disposition,
+        postResult,
+        insertedPostResult.id,
+      );
       if (insertedPostResult.success) {
-        void idempotencyKeys
+        if (!hold && insertedPostResult.provider_post_id)
+          await linkCreditPostResultBestEffort(
+            supabaseClient,
+            insertedPostResult.id,
+          );
+        await idempotencyKeys
           .create(["increment-team-usage", insertedPostResult.id], {
             scope: "global",
           })
@@ -370,8 +467,8 @@ export const postToPlatform = task({
             tasks.trigger(
               "increment-team-usage",
               {
-                stripe_customer_id: stripeCustomerId,
                 team_id: teamId,
+                stripe_customer_id: stripeCustomerId,
               },
               {
                 idempotencyKey,
@@ -381,7 +478,6 @@ export const postToPlatform = task({
           )
           .catch((error) => {
             logger.error("Failed to trigger increment team usage", {
-              stripe_customer_id: stripeCustomerId,
               team_id: teamId,
               social_post_result_id: insertedPostResult.id,
               error,

@@ -50,7 +50,8 @@ process.env.STRIPE_PRICING_TIER_40K_PRODUCT_ID = "tier_40k";
 process.env.STRIPE_PRICING_TIER_100K_PRODUCT_ID = "tier_100k";
 process.env.STRIPE_PRICING_TIER_200K_PRODUCT_ID = "tier_200k";
 process.env.STRIPE_API_PRODUCT_ID = "tier_legacy";
-process.env.LOOPS_SUBSCRIPTION_ALERT_TRANSACTIONAL_EMAIL_ID = "loops_subscription_alert";
+process.env.LOOPS_SUBSCRIPTION_ALERT_TRANSACTIONAL_EMAIL_ID =
+  "loops_subscription_alert";
 process.env.LOOPS_USAGE_THRESHOLD_TRANSACTIONAL_EMAIL_ID = "loops_threshold";
 // Exercised by the escape-hatch flow tests below; team_1 (used by every
 // other test) is deliberately absent so the hatch stays out of their way.
@@ -58,9 +59,21 @@ process.env.USAGE_UPGRADE_EXEMPTIONS =
   "team_exempt:2099-01-01, team_expired:2020-01-01";
 
 let mod: typeof import("../process-usage-limits");
+let runSocialCreditUsageLimits: typeof import("../process-social-credit-usage-limits").runSocialCreditUsageLimits;
 
 beforeAll(async () => {
   mod = await import("../process-usage-limits");
+  ({ runSocialCreditUsageLimits } =
+    await import("../process-social-credit-usage-limits"));
+});
+
+beforeEach(() => {
+  mod.stripe.products.retrieve = mock(async (id: string) => ({
+    id,
+    metadata: { limit_code: id },
+    default_price: `price_${id}`,
+  })) as any;
+  mod.supabaseClient.from = fakeSupabaseFrom() as any;
 });
 
 const makeSubscription = (
@@ -241,15 +254,26 @@ describe("hasScheduledCancellation", () => {
 });
 
 describe("getSubscriptionPlanInfo", () => {
-  test("identifies a new-pricing tier by product id", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(makeSubscription());
+  test("legacy pricing needs neither catalog nor Stripe product metadata", async () => {
+    const lookup = mock(() => {
+      throw new Error("Unexpected catalog query");
+    });
+    mod.supabaseClient.from = lookup as any;
+    expect(
+      (await mod.getSubscriptionPlanInfo(makeSubscription())).postLimit,
+    ).toBe(1000);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(mod.stripe.products.retrieve).not.toHaveBeenCalled();
+  });
+  test("identifies a new-pricing tier by product id", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(makeSubscription());
     expect(planInfo.isLegacy).toBe(false);
     expect(planInfo.postLimit).toBe(1000);
     expect(planInfo.productId).toBe("tier_1k");
   });
 
-  test("identifies the legacy plan by product id", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(
+  test("identifies the legacy plan by product id", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(
       makeSubscription({
         items: {
           data: [{ price: { product: "tier_legacy" }, current_period_end: 0 }],
@@ -260,8 +284,8 @@ describe("getSubscriptionPlanInfo", () => {
     expect(planInfo.postLimit).toBeNull();
   });
 
-  test("returns all-null info for an unrecognized product", () => {
-    const planInfo = mod.getSubscriptionPlanInfo(
+  test("returns all-null info for an unrecognized product", async () => {
+    const planInfo = await mod.getSubscriptionPlanInfo(
       makeSubscription({
         items: {
           data: [{ price: { product: "unknown" }, current_period_end: 0 }],
@@ -572,7 +596,9 @@ describe("usage notification records", () => {
       mod.findSubscriptionAlertForPlan(records, 2500).retryable?.row.id,
     ).toBe("tn_existing");
     // A different scheduled plan is a different update — no match.
-    expect(mod.findSubscriptionAlertForPlan(records, 5000).retryable).toBeNull();
+    expect(
+      mod.findSubscriptionAlertForPlan(records, 5000).retryable,
+    ).toBeNull();
   });
 });
 
@@ -651,6 +677,103 @@ describe("processWarningWindow (usage_alert path)", () => {
     teamNotificationsQueryCount = 0;
   });
 
+  test("policy warnings use ledger thresholds and share legacy delivery deduplication", async () => {
+    const window = makeUsageWindow({ count: 1900, limit: 2000 });
+    const product = {
+      id: "terminal",
+      name: "Terminal",
+      metadata: { limit_code: "terminal", limit_version_key: "v2" },
+    };
+    const subscription = makeSubscription({
+      status: "active",
+      items: {
+        data: [
+          {
+            price: { product },
+            current_period_start: Date.parse(window.start_at) / 1000,
+            current_period_end: Date.parse(window.end_at) / 1000,
+          },
+        ],
+      },
+    } as unknown as Partial<Stripe.Subscription>);
+    mod.stripe.subscriptions.list = mock(async () => ({
+      data: [subscription],
+    })) as any;
+    mod.stripe.subscriptions.retrieve = mock(async () => subscription) as any;
+    const setRows = (rows: ReturnType<typeof alertRow>[] = []) => {
+      mod.supabaseClient.from = ((table: string) => {
+        if (table === "team_social_credit_usage_periods") {
+          const query = {
+            select: () => query,
+            eq: () => query,
+            maybeSingle: async () => ({
+              data: {
+                credit_code: "terminal",
+                credit_version: "v2",
+                credits_used: 1900,
+              },
+            }),
+          };
+          return query;
+        }
+        if (table === "social_credit_policy")
+          return {
+            select: async () => ({
+              data: [
+                {
+                  code: "terminal",
+                  version: "v2",
+                  credits: 2000,
+                  upgrade_to_code: null,
+                  default_stripe_product_id: "terminal",
+                },
+              ],
+            }),
+          };
+        return fakeSupabaseFrom(rows)(table);
+      }) as any;
+    };
+    // Other suites can leave a partial Supabase client without an rpc method.
+    const originalRpc = mod.supabaseClient.rpc;
+    const rpc = mock(async () => ({
+      data: [window],
+      error: null,
+    }));
+    mod.supabaseClient.rpc = rpc as unknown as typeof originalRpc;
+    try {
+      setRows();
+      await runSocialCreditUsageLimits();
+      expect(rpc).toHaveBeenCalledWith(
+        "get_social_credit_periods_over_threshold",
+        {
+          p_threshold: 80,
+        },
+      );
+      expect(taskTriggerCalls).toHaveLength(1);
+      expect(taskTriggerCalls[0].payload.meta_data).toMatchObject({
+        tracking: {
+          threshold: 95,
+          current_limit: 2000,
+          usage_count: 1900,
+          suggested_plan_post_limit: null,
+        },
+      });
+
+      setRows([
+        alertRow({
+          type: "usage_alert",
+          threshold: 95,
+          currentLimit: 2000,
+          statuses: ["sent"],
+        }),
+      ]);
+      await runSocialCreditUsageLimits();
+      expect(taskTriggerCalls).toHaveLength(1);
+    } finally {
+      mod.supabaseClient.rpc = originalRpc;
+    }
+  });
+
   test("crossing 80% sends a usage_alert with full audit context", async () => {
     mod.supabaseClient.from = fakeSupabaseFrom([]) as any;
     mod.stripe.subscriptions.list = mock(async () => ({
@@ -679,7 +802,9 @@ describe("processWarningWindow (usage_alert path)", () => {
     await mod.processWarningWindow(makeUsageWindow({ count: 960 }) as any);
 
     expect(taskTriggerCalls.length).toBe(1);
-    expect((taskTriggerCalls[0].payload.meta_data as any).tracking.threshold).toBe(95);
+    expect(
+      (taskTriggerCalls[0].payload.meta_data as any).tracking.threshold,
+    ).toBe(95);
   });
 
   test("a delivered warning at a higher threshold for the same limit suppresses re-sends without touching Stripe", async () => {
@@ -715,9 +840,7 @@ describe("processWarningWindow (usage_alert path)", () => {
       data: [
         makeSubscription({
           items: {
-            data: [
-              { price: { product: "tier_2_5k" }, current_period_end: 0 },
-            ],
+            data: [{ price: { product: "tier_2_5k" }, current_period_end: 0 }],
           } as any,
         }),
       ],
@@ -814,7 +937,9 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     // creating the new one, independent of getActiveScheduleForSubscription's
     // own list call above.
     mod.stripe.subscriptionSchedules.release = mock(async () => ({})) as any;
-    mod.stripe.products.retrieve = mock(async () => ({
+    mod.stripe.products.retrieve = mock(async (id: string) => ({
+      id,
+      metadata: { limit_code: id },
       default_price: "price_next_tier",
     })) as any;
     return { create, update };
@@ -890,7 +1015,9 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     expect(metadata.tracking.usage_count).toBe(1200);
     expect(metadata.tracking.current_limit).toBe(1000);
     expect(metadata.tracking.new_plan_post_limit).toBe(2500);
-    expect(metadata.data.loops.transactional_id).toBe("loops_subscription_alert");
+    expect(metadata.data.loops.transactional_id).toBe(
+      "loops_subscription_alert",
+    );
     // The action path needs no team_notifications lookup at all.
     expect(teamNotificationsQueryCount).toBe(0);
   });
@@ -1028,7 +1155,11 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     })) as any;
     mockExistingScheduleAtTier25k();
     const { create, update } = mockScheduleCreation();
-    const retrieve = mock(async () => ({ default_price: "price_200k" }));
+    const retrieve = mock(async (id: string) => ({
+      id,
+      metadata: { limit_code: id },
+      default_price: "price_200k",
+    }));
     mod.stripe.products.retrieve = retrieve as any;
 
     await mod.processExceededUsageWindow(
@@ -1040,7 +1171,8 @@ describe("processExceededUsageWindow (subscription_alert path)", () => {
     expect(update).toHaveBeenCalledTimes(1);
     expect(taskTriggerCalls).toHaveLength(1);
     expect(
-      (taskTriggerCalls[0].payload.meta_data as any).tracking.new_plan_post_limit,
+      (taskTriggerCalls[0].payload.meta_data as any).tracking
+        .new_plan_post_limit,
     ).toBe(200000);
   });
 

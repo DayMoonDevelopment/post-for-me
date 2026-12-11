@@ -72,6 +72,25 @@ export interface Post {
   }[];
 }
 
+export type PostProjectContext = {
+  projectId: string;
+  teamId: string;
+  isSystemProject: boolean;
+  stripeCustomerId: string | null;
+};
+
+export function postDispatchContext(post: {
+  project_id: string;
+  projects: { team_id: string; is_system: boolean; teams: { stripe_customer_id: string | null } };
+}): PostProjectContext {
+  return {
+    projectId: post.project_id,
+    teamId: post.projects.team_id,
+    isSystemProject: post.projects.is_system,
+    stripeCustomerId: post.projects.teams.stripe_customer_id,
+  };
+}
+
 export interface PostValidation {
   isValid: boolean;
   errors: string[];

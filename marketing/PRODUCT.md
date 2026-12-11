@@ -47,7 +47,7 @@ One API replaces dozens. Example code gets you live same day. Handles platform q
 
 **Tiers**: $10/mo (1K posts) to $1,000/mo (200K posts), enterprise for higher volumes
 
-**All Plans Include**: Unlimited accounts/API keys/team members, feeds, analytics, bring your own or use our credentials
+**All Plans Include**: Unlimited accounts/API keys/team members, feeds, analytics, bring your own or use our credentials.
 
 **No Surprises**: Exceeding limits won't auto-charge or shut down. Consistent overages = friendly upgrade conversation.
 

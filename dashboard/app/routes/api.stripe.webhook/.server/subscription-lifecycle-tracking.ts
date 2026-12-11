@@ -5,7 +5,10 @@ import {
   setTeamGroupProperties,
 } from "~/tracking/.server/posthog";
 import { stripe } from "~/lib/.server/stripe";
-import { PRICING_TIERS } from "~/lib/.server/stripe.constants";
+import {
+  getPricingTiers,
+  type PricingTier,
+} from "~/lib/.server/pricing-catalog";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Stripe } from "stripe";
@@ -55,7 +58,7 @@ export async function trackSubscriptionLifecycle(
   }
 
   const distinctId = team.created_by;
-  const planInfo = getSubscriptionPlanInfo(subscription);
+  const planInfo = await getSubscriptionPlanInfo(subscription);
   const status = subscription.status;
   const isActive = status === "active" || status === "trialing";
 
@@ -86,7 +89,8 @@ export async function trackSubscriptionLifecycle(
     plan_name: planInfo.planName,
     plan_post_limit: planInfo.postLimit,
     plan_price: planInfo.price,
-    is_active: event.type === "customer.subscription.deleted" ? false : isActive,
+    is_active:
+      event.type === "customer.subscription.deleted" ? false : isActive,
     cancel_at_period_end: subscription.cancel_at_period_end ?? false,
   });
 
@@ -228,13 +232,14 @@ function productIdFromUnknown(product: unknown): string | null {
  * order/distinguish plans internally — a higher limit is a higher plan. Returns
  * null for products that aren't one of our pricing tiers (legacy/unknown).
  */
-function postLimitForProduct(productId: string | null): number | null {
+function postLimitForProduct(
+  productId: string | null,
+  tiers: PricingTier[],
+): number | null {
   if (!productId) {
     return null;
   }
-  return (
-    PRICING_TIERS.find((tier) => tier.productId === productId)?.posts ?? null
-  );
+  return tiers.find((tier) => tier.productId === productId)?.posts ?? null;
 }
 
 /**
@@ -378,10 +383,11 @@ async function maybeTrackTierChange({
     return;
   }
 
+  const tiers = await getPricingTiers(true);
   const previousPostLimit =
     previousItems
       .map((item) =>
-        postLimitForProduct(productIdFromUnknown(item.price?.product)),
+        postLimitForProduct(productIdFromUnknown(item.price?.product), tiers),
       )
       .find((postLimit) => postLimit != null) ?? null;
 

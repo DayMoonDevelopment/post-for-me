@@ -1,4 +1,4 @@
-import { PRICING_TIERS } from "./stripe.constants";
+import type { PricingTier } from "./pricing-catalog";
 import type { PlanInfo } from "./get-subscription-plan-info";
 
 // Resolves "the next tier" by sorted post-count rather than array index, so
@@ -7,8 +7,8 @@ import type { PlanInfo } from "./get-subscription-plan-info";
 // copy (trigger/usage/process-usage-limits.ts).
 export function getNextTier(
   currentProductId: string | null,
-  tiers: typeof PRICING_TIERS,
-): (typeof PRICING_TIERS)[number] | null {
+  tiers: PricingTier[],
+): PricingTier | null {
   if (!currentProductId) {
     return null;
   }
@@ -26,18 +26,20 @@ export function getNextTier(
 }
 
 export type TierResolution =
-  | { ok: true; tier: (typeof PRICING_TIERS)[number] }
+  | { ok: true; tier: PricingTier }
   | { ok: false; error: string };
 
 export function resolveTargetTier({
   tierIndexRaw,
   planInfo,
+  tiers,
 }: {
   tierIndexRaw: string;
   planInfo: PlanInfo | null;
+  tiers: PricingTier[];
 }): TierResolution {
   const tierIndex = parseInt(tierIndexRaw, 10);
-  const tier = Number.isInteger(tierIndex) ? PRICING_TIERS[tierIndex] : undefined;
+  const tier = Number.isInteger(tierIndex) ? tiers[tierIndex] : undefined;
 
   if (!tier || !tier.productId) {
     return { ok: false, error: "Invalid tier selected" };

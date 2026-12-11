@@ -30,18 +30,13 @@ const getSubscriptionItemProduct = async (
   return retrievedProduct;
 };
 
-const getSocialPostLimit = async (
-  item: Stripe.SubscriptionItem,
-): Promise<number> => {
+const getSocialPostLimit = async (item: Stripe.SubscriptionItem) => {
   const product = await getSubscriptionItemProduct(item);
-  const limitValue = product.metadata.social_post_limit;
-  const limit = Number(limitValue);
-
-  if (!limitValue || !Number.isFinite(limit) || limit <= 0) {
+  const value = product.metadata.social_post_limit;
+  const limit = Number(value);
+  if (!value || !Number.isFinite(limit) || limit <= 0)
     throw new Error("Missing or invalid social_post_limit product metadata");
-  }
-
-  return limit;
+  return { limit };
 };
 
 export const incrementTeamUsage = task({
@@ -63,13 +58,19 @@ export const incrementTeamUsage = task({
       throw new Error("No active subscription found");
     }
 
-    const subscriptionItem = subscription.items.data[0];
+    const subscriptionItem = subscription.items.data.find(
+      (item) =>
+        (typeof item.price.product === "string"
+          ? item.price.product
+          : item.price.product.id) !==
+        process.env.STRIPE_CREDS_ADDON_PRODUCT_ID,
+    );
 
     if (!subscriptionItem) {
       throw new Error("No subscription items found");
     }
 
-    const limit = await getSocialPostLimit(subscriptionItem);
+    const { limit } = await getSocialPostLimit(subscriptionItem);
 
     const startAt = new Date(
       subscriptionItem.current_period_start * 1000,

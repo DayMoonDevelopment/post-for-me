@@ -205,7 +205,7 @@ These are **user-lifecycle** events: they fire from in-app route actions (not th
 | `name` | Team display name |
 | `subscription_status` | Stripe subscription status (`active`, `trialing`, `past_due`, `canceled`, …) |
 | `plan_name` | "Pro" for new-pricing tiers, "Legacy Plan" for the old product |
-| `plan_post_limit` | The post limit of the current plan (null for legacy/unknown) |
+| `plan_post_limit` | Current plan's post allowance (null for legacy/unknown). In shadow mode, use the existing tier amounts. After the policy cutover, resolve `public.social_credit_policy.credits` via Stripe product `limit_code` and optional `limit_version_key` (defaults to `v1`). |
 | `plan_price` | Dollar amount of the current plan |
 | `is_active` | `subscription_status` is `active` or `trialing` |
 | `cancel_at_period_end` | Whether the sub is set to cancel at period end |

@@ -7,7 +7,7 @@ import {
   wait,
 } from "@trigger.dev/sdk";
 import { createClient } from "@supabase/supabase-js";
-import { Post } from "./post.types";
+import { postDispatchContext, type Post, type PostProjectContext } from "./post.types";
 
 import { Database } from "../supabase.types";
 
@@ -73,6 +73,7 @@ const getBatchRunStatus = async (
 const POST_SELECT = `
   id,
   project_id,
+  projects!inner(team_id,is_system,teams!inner(stripe_customer_id)),
   caption,
   post_at,
   api_key,
@@ -154,7 +155,7 @@ export const processStuckProcessingPosts = task({
 
     logger.info("Found stuck processing posts", { total });
 
-    const posts: Post[] = [];
+    const posts: { post: Post; project: PostProjectContext }[] = [];
 
     for (let from = 0; from < total; from += FETCH_PAGE_SIZE) {
       const to = from + FETCH_PAGE_SIZE - 1;
@@ -182,7 +183,10 @@ export const processStuckProcessingPosts = task({
         break;
       }
 
-      posts.push(...(page as Post[]));
+      posts.push(...page.map((row) => {
+        const { projects: _project, ...post } = row;
+        return { post: post as Post, project: postDispatchContext(row) };
+      }));
       logger.info("Fetched stuck processing posts page", {
         fetched: posts.length,
         total,
@@ -197,7 +201,7 @@ export const processStuckProcessingPosts = task({
     for (let start = 0; start < posts.length; start += BATCH_SIZE) {
       const postBatch = posts.slice(start, start + BATCH_SIZE);
       const batchNumber = Math.floor(start / BATCH_SIZE) + 1;
-      const postIds = postBatch.map((post) => post.id);
+      const postIds = postBatch.map(({ post }) => post.id);
       const requiredCompleted = Math.min(
         postBatch.length,
         Math.ceil(postBatch.length * batchCompletionThreshold),
@@ -216,10 +220,11 @@ export const processStuckProcessingPosts = task({
 
       const batchHandle = await tasks.batchTrigger(
         "process-post",
-        postBatch.map((post, index) => ({
+        postBatch.map(({ post, project }, index) => ({
           payload: {
             index: start + index,
             post,
+            project,
           },
           options: {
             idempotencyKey: `process-stuck-processing-post:${post.id}`,

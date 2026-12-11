@@ -38,7 +38,7 @@ const LOOPS_SUBSCRIPTION_ALERT_TRANSACTIONAL_EMAIL_ID =
 const LOOPS_USAGE_THRESHOLD_TRANSACTIONAL_EMAIL_ID =
   process.env?.LOOPS_USAGE_THRESHOLD_TRANSACTIONAL_EMAIL_ID || "";
 
-type TeamUsageWindow =
+export type TeamUsageWindow =
   Database["public"]["Functions"]["get_team_usage_windows_over_threshold"]["Returns"][number];
 type TeamNotificationType =
   Database["public"]["Tables"]["team_notifications"]["Row"]["notification_type"];
@@ -310,7 +310,7 @@ export const hasScheduledCancellation = (
   );
 };
 
-const getDefaultPriceId = (product: Stripe.Product): string => {
+export const getDefaultPriceId = (product: Stripe.Product): string => {
   const defaultPrice = product.default_price;
 
   if (!defaultPrice) {
@@ -324,7 +324,7 @@ const getDefaultPriceId = (product: Stripe.Product): string => {
   return defaultPrice.id;
 };
 
-const getProductIdFromPrice = async (
+export const getProductIdFromPrice = async (
   price: string | Stripe.Price,
 ): Promise<string | null> => {
   if (typeof price !== "string") {
@@ -647,11 +647,11 @@ const getNextTier = (
   return sorted[currentIndex + 1] ?? null;
 };
 
-const SCHEDULE_METADATA_KEY = "schedule_type";
+export const SCHEDULE_METADATA_KEY = "schedule_type";
 // Keep in sync with dashboard/app/lib/.server/subscription-schedules.ts —
 // same key/values, so schedules created by either sibling stay mutually
 // recognizable even though there's no shared package between them.
-const SCHEDULE_TYPE = {
+export const SCHEDULE_TYPE = {
   USAGE_BASED_UPGRADE: "usage_based_upgrade",
   ADDON_REMOVAL: "addon_removal",
 } as const;
@@ -689,7 +689,7 @@ const releaseSchedulesForCustomer = async ({
   }
 };
 
-const getActiveScheduleForSubscription = async (
+export const getActiveScheduleForSubscription = async (
   stripeCustomerId: string,
   subscriptionId: string,
 ): Promise<Stripe.SubscriptionSchedule | null> => {
@@ -868,6 +868,13 @@ const scheduleUpgrade = async ({
  * The Loops variable names (`suggested_plan_*`) are shared across both
  * templates — a template contract, not a domain statement.
  */
+export type UpgradeTier = {
+  productId: string;
+  name: string;
+  price: number | null;
+  posts: number | null;
+};
+
 const buildUsageEmailMetadata = ({
   teamId,
   teamName,
@@ -887,7 +894,7 @@ const buildUsageEmailMetadata = ({
   currentLimit: number;
   currentPlanPostLimit: number | null;
   currentPlanName: string | null;
-  tier: (typeof PRICING_TIERS)[number] | null;
+  tier: UpgradeTier | null;
   tierRole: "suggested" | "updated";
   periodStart: string;
   transactionalEmailId: string;
@@ -937,7 +944,7 @@ const buildUsageEmailMetadata = ({
 // The side-effect email of an actual subscription update — fired
 // unconditionally right after the Stripe schedule is created or escalated.
 // `newTier` is the plan the next billing cycle was just updated to.
-const sendSubscriptionAlert = ({
+export const sendSubscriptionAlert = ({
   teamId,
   teamName,
   usage,
@@ -951,9 +958,9 @@ const sendSubscriptionAlert = ({
   teamName: string | null;
   usage: number;
   currentLimit: number;
-  planInfo: ReturnType<typeof getSubscriptionPlanInfo>;
+  planInfo: { postLimit: number | null; planName: string | null };
   usageWindow: TeamUsageWindow;
-  newTier: (typeof PRICING_TIERS)[number];
+  newTier: UpgradeTier;
   message: string;
 }): Promise<void> =>
   maybeTriggerUsageNotification({
@@ -982,13 +989,15 @@ const sendSubscriptionAlert = ({
  * `team` group — billing reports run against the team. `system_triggered: true`
  * marks this as automation; events without that flag are implied human-driven.
  */
-const trackUpgradeScheduled = async ({
+export const trackUpgradeScheduled = async ({
   teamId,
   stripeCustomerId,
   subscription,
   fromProductId,
+  fromPostLimit,
   toTier,
   previousScheduledProductId,
+  previousScheduledLimit,
   usage,
   currentLimit,
 }: {
@@ -996,8 +1005,10 @@ const trackUpgradeScheduled = async ({
   stripeCustomerId: string;
   subscription: Stripe.Subscription;
   fromProductId: string | null;
-  toTier: (typeof PRICING_TIERS)[number];
+  fromPostLimit?: number;
+  toTier: UpgradeTier;
   previousScheduledProductId?: string | null;
+  previousScheduledLimit?: number | null;
   usage: number;
   currentLimit: number;
 }): Promise<void> => {
@@ -1032,11 +1043,11 @@ const trackUpgradeScheduled = async ({
         subscription_id: subscription.id,
         system_triggered: true,
         is_escalation: isEscalation,
-        from_post_limit: postLimitOf(fromProductId),
+        from_post_limit: fromPostLimit ?? postLimitOf(fromProductId),
         to_post_limit: toTier.posts,
-        previous_scheduled_post_limit: isEscalation
+        previous_scheduled_post_limit: previousScheduledLimit === undefined
           ? postLimitOf(previousScheduledProductId)
-          : null,
+          : previousScheduledLimit,
         usage_count: usage,
         current_limit: currentLimit,
       },
@@ -1308,6 +1319,11 @@ export const processExceededUsageWindow = async (
   }
 };
 
+export type WarningPlan = {
+  planInfo: { postLimit: number | null; planName: string | null };
+  nextTier: UpgradeTier | null;
+};
+
 /**
  * Processes a single at-or-under-limit usage window: the informational
  * usage_alert path. Sends the highest newly-crossed 80/90/95% warning,
@@ -1319,12 +1335,21 @@ export const processExceededUsageWindow = async (
  */
 export const processWarningWindow = async (
   usageWindow: TeamUsageWindow,
+  resolvePlan: (
+    window: TeamUsageWindow,
+  ) => Promise<WarningPlan | null | undefined> = ({
+    team_id,
+    stripe_customer_id,
+  }) =>
+    getEligibleSubscriptionPlan({
+      teamId: team_id,
+      stripeCustomerId: stripe_customer_id,
+    }),
 ): Promise<void> => {
   const {
     team_id: teamId,
     count: usage,
     limit: currentLimit,
-    stripe_customer_id: stripeCustomerId,
     team_name: teamName,
     start_at: periodStart,
     end_at: periodEnd,
@@ -1405,10 +1430,7 @@ export const processWarningWindow = async (
       return;
     }
 
-    const eligiblePlan = await getEligibleSubscriptionPlan({
-      teamId,
-      stripeCustomerId,
-    });
+    const eligiblePlan = await resolvePlan(usageWindow);
 
     if (!eligiblePlan) {
       return;

@@ -52,6 +52,7 @@ if (!process.env.PFM_PLATFORM_STORAGE_TEST_CHILD) {
       [`${name}PostClient`]: class {
         supportedMediaTypes = ["image", "video"];
         post = post;
+        prepareContent(caption: string) { return { text: caption, trimmed: false, hasLink: false }; }
         constructor(...args: unknown[]) { constructed(file, ...args); }
       },
     }));
@@ -60,7 +61,10 @@ if (!process.env.PFM_PLATFORM_STORAGE_TEST_CHILD) {
   beforeAll(async () => {
     const { postToPlatform } = await import("../post-to-platform");
     // The task mock exposes the registered run callback instead of a task handle.
-    run = (postToPlatform as unknown as { run: typeof run }).run;
+    const definition = postToPlatform as unknown as {
+      run: (payload: IndividualPostData, options: { ctx: { run: { id: string }; attempt: { number: number } } }) => Promise<any>;
+    };
+    run = (payload) => definition.run(payload, { ctx: { run: { id: "run-test" }, attempt: { number: 1 } } });
   });
   test("posting starts small and retains the larger-machine OOM retry", async () => {
     const { postToPlatform } = await import("../post-to-platform");

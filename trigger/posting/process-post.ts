@@ -7,6 +7,7 @@ import type {
   PlatformAppCredentials,
   PlatformConfiguration,
   Post,
+  PostProjectContext,
   PostResult,
   UserTag,
 } from "./post.types";
@@ -204,11 +205,17 @@ export function orderProcessedMedia(
   );
 }
 
+export type ProcessPostPayload = {
+  index: number;
+  post: Post;
+  project?: PostProjectContext;
+} & MediaProcessingRouting;
+
 export const processPost = task({
   id: "process-post",
   maxDuration: 3600,
   retry: { maxAttempts: 1 },
-  run: async (payload: { index: number; post: Post } & MediaProcessingRouting) => {
+  run: async (payload: ProcessPostPayload) => {
     const { post } = payload;
     const mediaProcessingBackend = resolveMediaProcessingBackend(post.id, payload.mediaProcessingBackend);
     logger.info("Selected media processing backend", { postId: post.id, mediaProcessingBackend });
@@ -276,27 +283,24 @@ export const processPost = task({
         throw new Error("API Key is invalid");
       }
 
-      logger.info("Getting Stripe Customer Id");
-      const { data: project, error: projectError } = await supabaseClient
-        .from("projects")
-        .select(
-          `
-        *, 
-        teams(
-         stripe_customer_id
-        ),
-        social_provider_app_credentials( 
-         provider,
-         app_id,
-         app_secret
-        )
-        `,
-        )
-        .eq("id", post.project_id)
-        .single();
-
-      if (projectError || !project?.teams?.stripe_customer_id) {
-        logger.error("Project not found", { projectError, project });
+      let project = payload.project;
+      if (!project) {
+        // Older API deployments and queued runs do not include billing context.
+        const { data, error } = await supabaseClient
+          .from("projects")
+          .select("team_id,is_system,teams!inner(stripe_customer_id)")
+          .eq("id", post.project_id)
+          .single();
+        if (error) logger.error("Could not load project billing context", { error });
+        if (data) project = {
+          projectId: post.project_id,
+          teamId: data.team_id,
+          isSystemProject: data.is_system,
+          stripeCustomerId: data.teams.stripe_customer_id,
+        };
+      }
+      if (!project?.stripeCustomerId || project.projectId !== post.project_id) {
+        logger.error("Post dispatch is missing valid project billing context");
         errorResults.push(
           ...accounts.map((connection) => ({
             success: false,
@@ -308,7 +312,21 @@ export const processPost = task({
         throw new Error("No project found");
       }
 
-      await addTagsBestEffort(`${project.team_id}`);
+      await addTagsBestEffort(project.teamId);
+      // App secrets stay in the worker, not in the queued dispatch payload.
+      const { data: credentials, error: credentialsError } = accounts.some(
+        ({ provider }) => provider !== "bluesky",
+      )
+        ? await supabaseClient
+            .from("social_provider_app_credentials")
+            .select("provider,app_id,app_secret")
+            .eq("project_id", project.projectId)
+        : { data: [], error: null };
+      if (credentialsError) throw credentialsError;
+      const projectCredentials: Pick<
+        Database["public"]["Tables"]["social_provider_app_credentials"]["Row"],
+        "provider" | "app_id" | "app_secret"
+      >[] = credentials ?? [];
       const postMedia: ProcessedMedium[] = [];
       if (post.social_post_media && post.social_post_media.length > 0) {
         logger.info("Localizing Media", { media: post.social_post_media });
@@ -383,7 +401,7 @@ export const processPost = task({
 
       const postData = {
         id: post.id,
-        stripe_customer_id: project.teams.stripe_customer_id,
+        stripe_customer_id: project.stripeCustomerId,
         caption: post.caption,
         configurations: post.social_post_configurations,
         media: postMedia,
@@ -410,18 +428,18 @@ export const processPost = task({
             case "instagram":
               switch (account.social_provider_metadata?.connection_type) {
                 case "instagram":
-                  appCredentials = project.social_provider_app_credentials.find(
+                  appCredentials = projectCredentials.find(
                     (credential) => credential.provider === "instagram",
                   ) as PlatformAppCredentials;
                   break;
                 case "facebook":
-                  appCredentials = project.social_provider_app_credentials.find(
+                  appCredentials = projectCredentials.find(
                     (credential) =>
                       credential.provider === "instagram_w_facebook",
                   ) as PlatformAppCredentials;
                   break;
                 default:
-                  appCredentials = project.social_provider_app_credentials.find(
+                  appCredentials = projectCredentials.find(
                     (credential) =>
                       credential.provider === account.provider ||
                       credential.provider === "instagram_w_facebook",
@@ -431,7 +449,7 @@ export const processPost = task({
 
               break;
             case "x":
-              appCredentials = project.social_provider_app_credentials.find(
+              appCredentials = projectCredentials.find(
                 (credential) =>
                   credential.provider ===
                   (account.social_provider_metadata?.connection_type ===
@@ -441,7 +459,7 @@ export const processPost = task({
               ) as PlatformAppCredentials;
               break;
             default:
-              appCredentials = project.social_provider_app_credentials.find(
+              appCredentials = projectCredentials.find(
                 (credential) => credential.provider === account.provider,
               ) as PlatformAppCredentials;
               break;
@@ -508,7 +526,7 @@ export const processPost = task({
             for (const medium of media) {
               storyBulkPostData.push({
                 stripeCustomerId: postData.stripe_customer_id,
-                teamId: project.team_id,
+                teamId: project.teamId,
                 platform: account.provider,
                 postId: postData.id,
                 account,
@@ -516,14 +534,14 @@ export const processPost = task({
                 caption,
                 platformConfig: platformData,
                 appCredentials,
-                isSystemProject: project.is_system,
-                projectId: post.project_id,
+                isSystemProject: project.isSystemProject,
+                projectId: project.projectId,
               });
             }
           } else {
             bulkPostData.push({
               stripeCustomerId: postData.stripe_customer_id,
-              teamId: project.team_id,
+              teamId: project.teamId,
               platform: account.provider,
               postId: postData.id,
               account,
@@ -531,8 +549,8 @@ export const processPost = task({
               caption,
               platformConfig: platformData,
               appCredentials,
-              isSystemProject: project.is_system,
-              projectId: post.project_id,
+              isSystemProject: project.isSystemProject,
+              projectId: project.projectId,
             });
           }
 

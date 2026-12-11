@@ -6,17 +6,22 @@ import { stripe } from "~/lib/.server/stripe";
 import { withSupabase } from "~/lib/.server/supabase";
 import {
   STRIPE_CREDS_ADDON_PRODUCT_ID,
-  PRICING_TIERS,
   STRIPE_CANCELLED_STATUSES,
 } from "~/lib/.server/stripe.constants";
+import {
+  getPricingTiers,
+  type PricingTier,
+} from "~/lib/.server/pricing-catalog";
 import { getSubscriptionPlanInfo } from "~/lib/.server/get-subscription-plan-info";
 import {
   SCHEDULE_TYPE,
   findScheduleOfType,
 } from "~/lib/.server/subscription-schedules";
 import type Stripe from "stripe";
+import type { QuickstartXUsage } from "~/lib/.server/team-social-credit-usage-period";
 
-export const loader = withSupabase(async ({ supabase, params, request }) => {
+export const loader = withSupabase(async (context) => {
+  const { supabase, params, request } = context;
   const { teamId } = params;
 
   if (!teamId) {
@@ -39,6 +44,8 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
     return new Response("Team not found", { status: 404 });
   }
 
+  const pricingTiers = await getPricingTiers();
+
   const teamDashboardUrl = new URL(
     `/${team.data.id}/billing`,
     request.url,
@@ -60,6 +67,10 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
   let isLegacyPlan = false;
   let isNewPricingPlan = false;
   let cancelAt: number | null = null;
+  let xUsage: QuickstartXUsage | null = null;
+  let xUsageUnavailable = false;
+  const xEnforcementEnabled =
+    process.env.QUICKSTART_X_ENFORCEMENT_ENABLED === "true";
 
   if (team.data.stripe_customer_id) {
     // Fetch the most recent subscription, but ignore statuses we can't update.
@@ -78,7 +89,7 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
     ) {
       subscription = latestSubscription;
       hasSubscription = true;
-      planInfo = getSubscriptionPlanInfo(subscription);
+      planInfo = await getSubscriptionPlanInfo(subscription);
       isLegacyPlan = planInfo.isLegacy;
       isNewPricingPlan = planInfo.isNewPricing;
 
@@ -90,6 +101,23 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
       );
 
       cancelAt = subscription.cancel_at;
+
+      if (hasActiveSubscription && xEnforcementEnabled) {
+        try {
+          const { data, error } = await supabase.rpc(
+            "get_current_x_credit_usage",
+            {
+              p_team_id: teamId,
+            },
+          );
+          if (error || !data?.length)
+            throw error ?? new Error("Missing X usage window");
+          xUsage = data[0];
+        } catch (error) {
+          xUsageUnavailable = true;
+          console.error("Could not verify Quickstart X billing usage", error);
+        }
+      }
 
       const schedules = await stripe.subscriptionSchedules.list({
         customer: team.data.stripe_customer_id,
@@ -134,7 +162,10 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
         isLegacyPlan,
         isNewPricingPlan,
         cancelAt,
-        pricingTiers: PRICING_TIERS,
+        pricingTiers,
+        xUsage,
+        xUsageUnavailable,
+        xEnforcementEnabled,
       };
     }
   }
@@ -146,6 +177,7 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
     currentUserData: currentUser.data.user,
     stripeSuccessUrl,
     request,
+    pricingTiers,
   });
 
   return {
@@ -162,7 +194,10 @@ export const loader = withSupabase(async ({ supabase, params, request }) => {
     isLegacyPlan,
     isNewPricingPlan,
     cancelAt,
-    pricingTiers: PRICING_TIERS,
+    pricingTiers,
+    xUsage,
+    xUsageUnavailable,
+    xEnforcementEnabled,
   };
 });
 
@@ -228,6 +263,7 @@ async function createCheckoutSessionUrl({
   currentUserData,
   stripeSuccessUrl,
   request,
+  pricingTiers,
 }: {
   teamDashboardUrl: string;
   stripeSuccessUrl: string;
@@ -239,8 +275,9 @@ async function createCheckoutSessionUrl({
   };
   currentUserData: { id: string };
   request: Request;
+  pricingTiers: PricingTier[];
 }): Promise<string | null> {
-  const defaultTier = PRICING_TIERS[0];
+  const defaultTier = pricingTiers[0];
   if (!defaultTier) return null;
 
   const product = await stripe.products.retrieve(defaultTier.productId);
@@ -262,9 +299,7 @@ async function createCheckoutSessionUrl({
       customer: teamData.stripe_customer_id,
       allow_promotion_codes: true,
       mode: "subscription",
-      line_items: [
-        { price: product.default_price as string, quantity: 1 },
-      ],
+      line_items: [{ price: product.default_price as string, quantity: 1 }],
       metadata: sessionMetadata,
       subscription_data: { metadata: subscriptionMetadata },
       success_url: stripeSuccessUrl,
@@ -277,9 +312,7 @@ async function createCheckoutSessionUrl({
     customer_email: teamData.billing_email || undefined,
     allow_promotion_codes: true,
     mode: "subscription",
-    line_items: [
-      { price: product.default_price as string, quantity: 1 },
-    ],
+    line_items: [{ price: product.default_price as string, quantity: 1 }],
     client_reference_id: teamData.id,
     metadata: sessionMetadata,
     subscription_data: { metadata: subscriptionMetadata },

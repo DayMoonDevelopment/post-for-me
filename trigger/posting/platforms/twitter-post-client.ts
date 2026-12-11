@@ -73,10 +73,17 @@ export function getAllowedCaption(
   };
 }
 
+export function classifyXContent(caption: string, premium: boolean) {
+  const { allowedCaption, trimmed } = getAllowedCaption(
+    caption,
+    premium ? 2200 : 280,
+  );
+  const text = allowedCaption || " ";
+  return { text, trimmed, hasLink: twitterText.extractUrls(text).length > 0 };
+}
+
 export class TwitterPostClient extends PostClient {
   #IMAGE_LIMIT = 4;
-  #PREMIUM_CHARACTER_LIMIT = 2200;
-  #CHARACTER_LIMIT = 280;
   #appKey;
   #appSecret;
 
@@ -85,6 +92,13 @@ export class TwitterPostClient extends PostClient {
 
     this.#appKey = appCredentials.app_id;
     this.#appSecret = appCredentials.app_secret;
+  }
+
+  prepareContent(caption: string, account: SocialAccount) {
+    return classifyXContent(
+      caption,
+      !!account.social_provider_metadata?.has_platform_premium,
+    );
   }
 
   async refreshAccessToken(
@@ -125,25 +139,29 @@ export class TwitterPostClient extends PostClient {
     caption,
     media,
     platformConfig,
+    preparedContent,
   }: {
     postId: string;
     account: SocialAccount;
     caption: string;
     media: PostMedia[];
     platformConfig: TwitterConfiguration;
+    preparedContent?: ReturnType<typeof classifyXContent>;
   }) {
     try {
+      const { text, trimmed } =
+        preparedContent ?? this.prepareContent(caption, account);
       const isOAuth2 =
         account.social_provider_metadata?.connection_type === "oauth2";
 
       const twitterClient = isOAuth2
         ? new TwitterApi(account.access_token)
-        : (new TwitterApi({
+        : new TwitterApi({
             appKey: this.#appKey,
             appSecret: this.#appSecret,
             accessToken: account.access_token,
             accessSecret: account.refresh_token,
-          } as TwitterApiTokens));
+          } as TwitterApiTokens);
 
       const mediaIds = await this.#processMedia({
         twitterClient,
@@ -152,17 +170,8 @@ export class TwitterPostClient extends PostClient {
         account,
       });
 
-      const characterLimit = account.social_provider_metadata?.has_platform_premium
-        ? this.#PREMIUM_CHARACTER_LIMIT
-        : this.#CHARACTER_LIMIT;
-
-      const { allowedCaption, trimmed } = getAllowedCaption(
-        caption,
-        characterLimit,
-      );
-
       const postPayload: SendTweetV2Params = {
-        text: allowedCaption || " ",
+        text,
       };
 
       if (typeof platformConfig?.made_with_ai === "boolean") {
@@ -218,7 +227,7 @@ export class TwitterPostClient extends PostClient {
         postResponse: tweet,
       });
 
-      return {
+      const result = {
         success: true,
         post_id: postId,
         provider_connection_id: account.id,
@@ -230,6 +239,7 @@ export class TwitterPostClient extends PostClient {
           responses: this.responses,
         },
       };
+      return result;
     } catch (error) {
       console.error(
         `Error posting to Twitter for account ${account.id} :`,
@@ -280,8 +290,12 @@ export class TwitterPostClient extends PostClient {
         // Metadata is best-effort; don't prevent publishing uploaded media.
         console.warn("Failed to set X media alt text; continuing without it", {
           mediaId,
-          statusCode: error instanceof Error && "code" in error
-            && typeof error.code === "number" ? error.code : undefined,
+          statusCode:
+            error instanceof Error &&
+            "code" in error &&
+            typeof error.code === "number"
+              ? error.code
+              : undefined,
         });
       }
     };
@@ -336,8 +350,13 @@ export class TwitterPostClient extends PostClient {
     );
     if (!result.ok) {
       const error = result.error;
-      const message = error && typeof error === "object" && "message" in error
-        && typeof error.message === "string" ? error.message : undefined;
+      const message =
+        error &&
+        typeof error === "object" &&
+        "message" in error &&
+        typeof error.message === "string"
+          ? error.message
+          : undefined;
       throw new Error(message || "Failed to upload Twitter media", {
         cause: error,
       });

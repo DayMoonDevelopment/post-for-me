@@ -2,6 +2,8 @@ import { updateAPIKeyAccess } from "~/lib/.server/update-api-key-access.request"
 import { stripe } from "~/lib/.server/stripe";
 
 import { trackSubscriptionLifecycle } from "./subscription-lifecycle-tracking";
+import { syncTeamSocialCreditUsagePeriod } from "~/lib/.server/team-social-credit-usage-period";
+import { ProductLimitConfigurationError } from "~/lib/.server/product-limits";
 import { syncTeamUsageLimitOnUpgrade } from "./sync-usage-limit";
 
 import type { SupabaseClient } from "@supabase/supabase-js";
@@ -16,20 +18,52 @@ export async function handleSubscriptionEvent(
   supabaseServiceRole: SupabaseClient<Database>,
 ) {
   const subscription = event.data.object;
-  const customerId = subscription.customer as string;
-  // Retried events can contain a delinquent status from before payment recovery.
-  const currentSubscription = await stripe.subscriptions.retrieve(subscription.id);
-  const isSubscriptionActive =
-    currentSubscription.status === "active" ||
-    currentSubscription.status === "trialing";
-
-  // Toggle API key access based on the current Stripe subscription status.
-  await updateAPIKeyAccess(
-    {
-      stripeCustomerId: customerId,
-      enabled: isSubscriptionActive,
-    },
-    supabaseServiceRole,
+  const customerId =
+    typeof subscription.customer === "string"
+      ? subscription.customer
+      : subscription.customer.id;
+  // Access depends only on current Stripe status, never the credit catalog.
+  const access = async () => {
+    const current = await stripe.subscriptions.retrieve(subscription.id);
+    await updateAPIKeyAccess(
+      {
+        stripeCustomerId: customerId,
+        enabled: current.status === "active" || current.status === "trialing",
+      },
+      supabaseServiceRole,
+      { retryOnError: true },
+    );
+  };
+  const syncCreditUsagePeriod = async () => {
+    const { data: team, error } = await supabaseServiceRole
+      .from("teams")
+      .select("id")
+      .eq("stripe_customer_id", customerId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!team)
+      throw new Error(
+        "Cannot resolve team for social credit usage period sync",
+      );
+    try {
+      await syncTeamSocialCreditUsagePeriod(
+        supabaseServiceRole,
+        stripe,
+        team.id,
+        customerId,
+        subscription.id,
+      );
+    } catch (error) {
+      if (!(error instanceof ProductLimitConfigurationError)) throw error;
+      console.warn("Social credit policy unavailable", {
+        teamId: team.id,
+        error,
+      });
+    }
+  };
+  const results = await Promise.allSettled([access(), syncCreditUsagePeriod()]);
+  const failures = results.flatMap((result) =>
+    result.status === "rejected" ? [result.reason] : [],
   );
 
   // Lifecycle analytics. Best-effort: never let a tracking failure break the
@@ -50,4 +84,10 @@ export async function handleSubscriptionEvent(
       console.error("Failed to sync team usage limit on upgrade:", error);
     }
   }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length)
+    throw new AggregateError(
+      failures,
+      "Stripe access and social credit usage period sync failed",
+    );
 }

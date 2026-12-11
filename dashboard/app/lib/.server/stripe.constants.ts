@@ -41,66 +41,75 @@ export const NEW_PRICING_TIER_PRODUCT_IDS = [
 
 // Self-serve pricing tier configuration. Enterprise plans must stay out of
 // checkout and automatic upgrades.
-// Keep in sync with trigger/usage/process-usage-limits.ts — same env vars, same
-// shape, same filter.
-export const PRICING_TIERS = [
+// Keep product/name/price configuration in sync with Trigger. Post allowances
+// are resolved separately through the product's credit code/version metadata.
+export const PRICING_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_1K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-1k",
     posts: 1000,
+    name: "Pro",
     price: 10,
   },
   {
     productId: STRIPE_PRICING_TIER_2_5K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-2-5k",
     posts: 2500,
+    name: "Pro",
     price: 25,
   },
   {
     productId: STRIPE_PRICING_TIER_5K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-5k",
     posts: 5000,
+    name: "Pro",
     price: 50,
   },
   {
     productId: STRIPE_PRICING_TIER_10K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-10k",
     posts: 10000,
+    name: "Pro",
     price: 75,
   },
   {
     productId: STRIPE_PRICING_TIER_20K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-20k",
     posts: 20000,
+    name: "Pro",
     price: 150,
   },
   {
     productId: STRIPE_PRICING_TIER_40K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-40k",
     posts: 40000,
+    name: "Pro",
     price: 300,
   },
   {
     productId: STRIPE_PRICING_TIER_100K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-100k",
     posts: 100000,
+    name: "Pro",
     price: 500,
   },
   {
     productId: STRIPE_PRICING_TIER_200K_PRODUCT_ID,
-    name: "Pro",
+    limitCode: "pro-200k",
     posts: 200000,
+    name: "Pro",
     price: 1000,
   },
 ].filter((tier) => tier.productId); // Filter out tiers without product IDs
 
 // Dashboard-only recognition for manually managed plans. Do not add these to
-// PRICING_TIERS or the trigger sibling's pricing configuration.
-export const ENTERPRISE_TIERS = [
+// PRICING_PRODUCTS or the trigger sibling's pricing configuration.
+export const ENTERPRISE_PRODUCTS = [
   {
     productId: STRIPE_PRICING_TIER_ENTERPRISE_300K_PRODUCT_ID,
-    name: "Enterprise",
+    limitCode: "enterprise-300k",
     posts: 300000,
+    name: "Enterprise",
     price: 1500,
   },
 ].filter((tier) => tier.productId);

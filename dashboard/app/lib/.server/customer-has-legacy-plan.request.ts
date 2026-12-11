@@ -1,8 +1,8 @@
 import { stripe } from "./stripe";
-import { getSubscriptionPlanInfo } from "./get-subscription-plan-info";
+import { getSubscriptionPlanIdentity } from "./get-subscription-plan-info";
 
 export async function customerHasLegacyPlan(
-  stripeCustomerId: string | null | undefined
+  stripeCustomerId: string | null | undefined,
 ) {
   if (!stripeCustomerId) {
     return false;
@@ -13,13 +13,7 @@ export async function customerHasLegacyPlan(
     status: "active",
   });
 
-  // Check if any active subscription is a legacy plan
-  for (const subscription of subscriptions.data) {
-    const planInfo = getSubscriptionPlanInfo(subscription);
-    if (planInfo.isLegacy) {
-      return true;
-    }
-  }
-
-  return false;
+  return subscriptions.data.some(
+    (subscription) => getSubscriptionPlanIdentity(subscription).isLegacy,
+  );
 }

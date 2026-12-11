@@ -39,7 +39,7 @@ export const loader = withSupabase(async ({ supabase, params }) => {
 
       if (subscription) {
         // Get plan info to determine post limit
-        planInfo = getSubscriptionPlanInfo(subscription);
+        planInfo = await getSubscriptionPlanInfo(subscription);
 
         const item = subscription.items.data[0];
         const startTime = item.current_period_start;

@@ -1,6 +1,6 @@
 import { logger, schedules, tasks } from "@trigger.dev/sdk";
 import { createClient } from "@supabase/supabase-js";
-import { Post } from "./post.types";
+import { postDispatchContext, type Post } from "./post.types";
 
 import { Database } from "../supabase.types";
 
@@ -25,6 +25,7 @@ export const processScheduledPosts = schedules.task({
           `
             id,
             project_id,
+            projects!inner(team_id,is_system,teams!inner(stripe_customer_id)),
             caption,
             post_at,
             api_key,
@@ -90,14 +91,15 @@ export const processScheduledPosts = schedules.task({
       const result = await tasks.batchTrigger(
         "process-post",
         posts.map((post, index) => {
-          const typedPost = post as Post;
+          const { projects: _project, ...postData } = post;
           return {
             payload: {
               index,
-              post: typedPost,
+              post: postData as Post,
+              project: postDispatchContext(post),
             },
             options: {
-              idempotencyKey: `process-post:${typedPost.id}`,
+              idempotencyKey: `process-post:${post.id}`,
               idempotencyKeyTTL: "1h",
             },
           };

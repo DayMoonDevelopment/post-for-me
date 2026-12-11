@@ -492,7 +492,18 @@ describe('SocialPostsService', () => {
         insertedAccounts,
         { error: null },
         { error: null },
-        { data: { id: 'post-1' }, error: null }, // triggerPost's own select
+        {
+          data: {
+            id: 'post-1',
+            project_id: 'project-1',
+            projects: {
+              team_id: 'team-1',
+              is_system: false,
+              teams: { stripe_customer_id: 'cus_1' },
+            },
+          },
+          error: null,
+        },
         { data: { ...finalPostRow, status: 'processing' }, error: null },
       ]);
 
@@ -506,7 +517,16 @@ describe('SocialPostsService', () => {
 
       expect(tasks.trigger).toHaveBeenCalledWith(
         'process-post',
-        expect.objectContaining({ index: 0 }),
+        {
+          index: 0,
+          post: { id: 'post-1', project_id: 'project-1' },
+          project: {
+            projectId: 'project-1',
+            teamId: 'team-1',
+            isSystemProject: false,
+            stripeCustomerId: 'cus_1',
+          },
+        },
         expect.objectContaining({ idempotencyKey: 'process-post:post-1' }),
       );
     });
