@@ -59,9 +59,12 @@ process.env.USAGE_UPGRADE_EXEMPTIONS =
   "team_exempt:2099-01-01, team_expired:2020-01-01";
 
 let mod: typeof import("../process-usage-limits");
+let runSocialCreditUsageLimits: typeof import("../process-social-credit-usage-limits").runSocialCreditUsageLimits;
 
 beforeAll(async () => {
   mod = await import("../process-usage-limits");
+  ({ runSocialCreditUsageLimits } =
+    await import("../process-social-credit-usage-limits"));
 });
 
 beforeEach(() => {
@@ -256,12 +259,6 @@ describe("getSubscriptionPlanInfo", () => {
       throw new Error("Unexpected catalog query");
     });
     mod.supabaseClient.from = lookup as any;
-    expect(
-      mod
-        .getPricingTiers()
-        .slice(0, 2)
-        .map(({ posts }) => posts),
-    ).toEqual([1000, 2500]);
     expect(
       (await mod.getSubscriptionPlanInfo(makeSubscription())).postLimit,
     ).toBe(1000);
@@ -736,28 +733,42 @@ describe("processWarningWindow (usage_alert path)", () => {
         return fakeSupabaseFrom(rows)(table);
       }) as any;
     };
-    setRows();
-    await mod.processWarningWindow(window, mod.resolvePolicyWarningPlan);
-    expect(taskTriggerCalls).toHaveLength(1);
-    expect(taskTriggerCalls[0].payload.meta_data).toMatchObject({
-      tracking: {
-        threshold: 95,
-        current_limit: 2000,
-        usage_count: 1900,
-        suggested_plan_post_limit: null,
-      },
-    });
+    const rpc = spyOn(mod.supabaseClient, "rpc").mockResolvedValue({
+      data: [window],
+      error: null,
+    } as never);
+    try {
+      setRows();
+      await runSocialCreditUsageLimits();
+      expect(rpc).toHaveBeenCalledWith(
+        "get_social_credit_periods_over_threshold",
+        {
+          p_threshold: 80,
+        },
+      );
+      expect(taskTriggerCalls).toHaveLength(1);
+      expect(taskTriggerCalls[0].payload.meta_data).toMatchObject({
+        tracking: {
+          threshold: 95,
+          current_limit: 2000,
+          usage_count: 1900,
+          suggested_plan_post_limit: null,
+        },
+      });
 
-    setRows([
-      alertRow({
-        type: "usage_alert",
-        threshold: 95,
-        currentLimit: 2000,
-        statuses: ["sent"],
-      }),
-    ]);
-    await mod.processWarningWindow(window, mod.resolvePolicyWarningPlan);
-    expect(taskTriggerCalls).toHaveLength(1);
+      setRows([
+        alertRow({
+          type: "usage_alert",
+          threshold: 95,
+          currentLimit: 2000,
+          statuses: ["sent"],
+        }),
+      ]);
+      await runSocialCreditUsageLimits();
+      expect(taskTriggerCalls).toHaveLength(1);
+    } finally {
+      rpc.mockRestore();
+    }
   });
 
   test("crossing 80% sends a usage_alert with full audit context", async () => {

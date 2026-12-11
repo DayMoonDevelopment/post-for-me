@@ -30,14 +30,20 @@
 4. Set `QUICKSTART_X_ENFORCEMENT_ENABLED=true` on Trigger and Dashboard when
    ready. Quickstart X caps use recorded successes and reservations, even if
    history is incomplete. X caps never trigger upgrades.
-5. For general credit cutover, set `SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED=true`
-   on Trigger. The 80/90/95% warnings use the ledger's consumed credits and
-   retain the existing deduplication and retry behavior. Set the same flag on
-   Dashboard when ready to use catalog allowances for pricing and checkout.
-   A finite policy without an upgrade target caps new publications;
-   a finite policy with a target allows overage and schedules an upgrade for
-   renewal. If usage outgrows a scheduled tier, the scheduler follows the policy
-   chain to the first tier that covers usage or the highest reachable tier.
+5. For general publication admission, set
+   `SOCIAL_CREDIT_POLICY_ENFORCEMENT_ENABLED=true` on Trigger. A finite policy
+   without an upgrade target caps new publications; a finite policy with a
+   target allows overage. Set the same flag on Dashboard when ready to use
+   catalog allowances for pricing and checkout.
+6. The legacy `process-usage-limits` task continues sending warnings and
+   managing upgrades on its five-minute production schedule. The new
+   `process-social-credit-usage-limits` task has no schedule. A manual run can
+   send real 80/90/95% warnings and modify Stripe renewal schedules. Disable
+   the legacy schedule before running the new task against the same teams.
+   The new task uses consumed ledger credits and keeps the existing warning
+   deduplication and retry behavior. If usage outgrows a scheduled tier, it
+   follows the policy chain to the first tier that covers usage or the highest
+   reachable tier.
    Null limits are unlimited. Upgrade targets use `default_stripe_product_id` from the
    selected policy and require matching metadata and compatible recurring default
    prices. Coordinate metadata version changes across the upgrade path. If
